@@ -7,8 +7,8 @@ use super::types::{
     EntitlementCapabilityLimits, EntitlementFeatureFlags, EntitlementSource, EntitlementTier,
     FeatureEntitlements, HistoryLimits,
 };
-use chrono::{DateTime, Utc};
 use dioxus::logger::tracing;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 const BAKED_FREE_TIER_DEFAULTS: &str =
@@ -69,14 +69,14 @@ pub(crate) struct FreeTierCapabilities {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FreeTierSnapshot {
-    pub(crate) captured_at: DateTime<Utc>,
+    pub(crate) captured_at: Timestamp,
     pub(crate) capability_schema_version: u16,
     pub(crate) capabilities: FreeTierCapabilities,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FreeTierObservation {
-    pub(crate) observed_at: DateTime<Utc>,
+    pub(crate) observed_at: Timestamp,
     pub(crate) capability_schema_version: u16,
     pub(crate) capabilities: FreeTierCapabilities,
 }
@@ -195,7 +195,7 @@ pub(crate) fn free_capabilities_from_central(
 
 pub(crate) fn free_observation_from_central_capabilities(
     capabilities: &CentralTierCapabilities,
-    observed_at: DateTime<Utc>,
+    observed_at: Timestamp,
 ) -> Option<FreeTierObservation> {
     Some(FreeTierObservation {
         observed_at,
@@ -206,7 +206,7 @@ pub(crate) fn free_observation_from_central_capabilities(
 
 pub(crate) fn free_observation_from_product_options(
     options: &CentralProductOptions,
-    observed_at: DateTime<Utc>,
+    observed_at: Timestamp,
 ) -> Option<FreeTierObservation> {
     let tier = options.tiers.iter().find(|tier| tier.tier == "free")?;
     free_observation_from_central_capabilities(&tier.capabilities, observed_at)
@@ -226,7 +226,7 @@ pub(crate) fn newer_free_observation(
     }
 }
 
-pub(crate) fn resolve_free_entitlements(_now: DateTime<Utc>) -> FeatureEntitlements {
+pub(crate) fn resolve_free_entitlements(_now: Timestamp) -> FeatureEntitlements {
     let baked = baked_observation();
     let cached = match crate::db::load_free_tier_entitlement_cache() {
         Ok(value) => value,
@@ -244,7 +244,7 @@ pub(crate) fn resolve_free_entitlements(_now: DateTime<Utc>) -> FeatureEntitleme
 
 pub(crate) fn record_free_tier_from_product_options(
     options: &CentralProductOptions,
-    fetched_at: DateTime<Utc>,
+    fetched_at: Timestamp,
 ) {
     let Some(observation) = free_observation_from_product_options(options, fetched_at) else {
         tracing::warn!("payments: product options response did not include a valid free tier");
@@ -280,12 +280,14 @@ mod tests {
         EntitlementTier,
     };
 
-    fn observed_at(raw: &str) -> chrono::DateTime<chrono::Utc> {
+    fn observed_at(raw: &str) -> jiff::Timestamp {
         raw.parse().expect("test timestamp parses")
     }
 
-    fn dt(hour: u32) -> DateTime<Utc> {
-        chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 6, 30, hour, 0, 0).unwrap()
+    fn dt(hour: i8) -> Timestamp {
+        jiff::tz::Offset::UTC
+            .to_timestamp(jiff::civil::datetime(2026, 6, 30, hour, 0, 0, 0))
+            .unwrap()
     }
 
     fn central_capabilities(account_total: u16) -> CentralTierCapabilities {
@@ -556,7 +558,7 @@ mod tests {
         crate::db::reset_test_db();
 
         let newer_than_baked =
-            baked_free_tier_snapshot().captured_at + chrono::TimeDelta::seconds(1);
+            baked_free_tier_snapshot().captured_at + jiff::SignedDuration::from_secs(1);
         record_free_tier_from_product_options(&product_options_with_free(31), newer_than_baked);
 
         assert_eq!(

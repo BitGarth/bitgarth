@@ -2,8 +2,8 @@ use crate::auth::{lifecycle, session};
 use crate::db::{DbError, close_user_db, with_db, with_db_mut};
 use crate::models::UserId;
 use crate::project_paths::{get_project_dir, user_dir_from_project_dir};
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use dioxus::logger::tracing;
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::params;
 use std::io;
 use std::path::Path;
@@ -91,13 +91,13 @@ impl From<lifecycle::UserLifecycleLockError> for InactiveUserCleanupError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DeletionCandidate {
     user_id: UserId,
-    activity_at: DateTime<Utc>,
+    activity_at: Timestamp,
 }
 
 pub(crate) fn run(
     params: InactiveUserCleanupParams,
 ) -> Result<InactiveUserCleanupSummary, InactiveUserCleanupError> {
-    run_at(params, Utc::now())
+    run_at(params, Timestamp::now())
 }
 
 fn parse_user_id(raw: String, column: usize) -> Result<UserId, rusqlite::Error> {
@@ -112,10 +112,12 @@ fn parse_user_id(raw: String, column: usize) -> Result<UserId, rusqlite::Error> 
 
 fn is_deletion_candidate_now(
     user_id: UserId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<Option<DeletionCandidate>, DbError> {
-    let inactive_cutoff = (now - ChronoDuration::days(INACTIVE_DAYS)).to_rfc3339();
-    let paid_grace_cutoff = (now - ChronoDuration::days(PAID_GRACE_DAYS)).to_rfc3339();
+    let inactive_cutoff =
+        crate::timestamps::rfc3339(now - SignedDuration::from_hours(24 * INACTIVE_DAYS));
+    let paid_grace_cutoff =
+        crate::timestamps::rfc3339(now - SignedDuration::from_hours(24 * PAID_GRACE_DAYS));
     let user_id_raw = user_id.to_string();
 
     with_db(|conn| {
@@ -227,7 +229,7 @@ fn delete_app_db_rows(user_id: UserId) -> Result<(), DbError> {
 
 fn user_has_live_session(
     user_id: UserId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<bool, InactiveUserCleanupError> {
     Ok(session::list_users_with_unexpired_sessions_at(now)?
         .into_iter()
@@ -237,7 +239,7 @@ fn user_has_live_session(
 fn delete_candidate_user(
     project_dir: &Path,
     candidate: DeletionCandidate,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<Option<DeletionCandidate>, InactiveUserCleanupError> {
     let guard = lifecycle::acquire_user_lifecycle_lock(candidate.user_id)?;
     let Some(rechecked) = is_deletion_candidate_now(candidate.user_id, now)? else {
@@ -256,7 +258,7 @@ fn delete_candidate_user(
 
 fn run_at(
     params: InactiveUserCleanupParams,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<InactiveUserCleanupSummary, InactiveUserCleanupError> {
     let project_dir = get_project_dir()?;
     let candidates = list_deletion_candidates(now, params.batch_limit)?;
@@ -278,24 +280,24 @@ fn run_at(
     Ok(summary)
 }
 
-fn parse_utc(raw: String, column: usize) -> Result<DateTime<Utc>, rusqlite::Error> {
-    DateTime::parse_from_rfc3339(&raw)
-        .map(|value| value.with_timezone(&Utc))
-        .map_err(|err| {
-            rusqlite::Error::FromSqlConversionFailure(
-                column,
-                rusqlite::types::Type::Text,
-                Box::new(err),
-            )
-        })
+fn parse_utc(raw: String, column: usize) -> Result<Timestamp, rusqlite::Error> {
+    raw.parse::<Timestamp>().map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(
+            column,
+            rusqlite::types::Type::Text,
+            Box::new(err),
+        )
+    })
 }
 
 fn list_deletion_candidates(
-    now: DateTime<Utc>,
+    now: Timestamp,
     batch_limit: u32,
 ) -> Result<Vec<DeletionCandidate>, DbError> {
-    let inactive_cutoff = (now - ChronoDuration::days(INACTIVE_DAYS)).to_rfc3339();
-    let paid_grace_cutoff = (now - ChronoDuration::days(PAID_GRACE_DAYS)).to_rfc3339();
+    let inactive_cutoff =
+        crate::timestamps::rfc3339(now - SignedDuration::from_hours(24 * INACTIVE_DAYS));
+    let paid_grace_cutoff =
+        crate::timestamps::rfc3339(now - SignedDuration::from_hours(24 * PAID_GRACE_DAYS));
     let limit = i64::from(batch_limit);
 
     with_db(|conn| {
@@ -346,21 +348,16 @@ mod tests {
         CapabilityId, ClientCapabilityRecord, ClientKeyVerifier, ClientPermission,
     };
     use crate::db::{acquire_test_runtime, unique_user_id, with_db, with_db_mut};
-    use chrono::TimeZone;
     use rusqlite::params;
     use std::sync::{Arc, Barrier};
 
-    fn fixed_now() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 6, 26, 12, 0, 0)
-            .single()
+    fn fixed_now() -> Timestamp {
+        "2026-06-26T12:00:00Z"
+            .parse::<Timestamp>()
             .expect("valid fixed timestamp")
     }
 
-    fn insert_user(
-        user_id: UserId,
-        created_at: DateTime<Utc>,
-        last_login_at: Option<DateTime<Utc>>,
-    ) {
+    fn insert_user(user_id: UserId, created_at: Timestamp, last_login_at: Option<Timestamp>) {
         with_db_mut(|conn| {
             conn.execute(
                 "INSERT INTO users (user_id, username, created_at, updated_at, last_login_at) \
@@ -368,9 +365,9 @@ mod tests {
                 params![
                     user_id.to_string(),
                     format!("test_user_{user_id}"),
-                    created_at.to_rfc3339(),
-                    created_at.to_rfc3339(),
-                    last_login_at.map(|value| value.to_rfc3339()),
+                    crate::timestamps::rfc3339(created_at),
+                    crate::timestamps::rfc3339(created_at),
+                    last_login_at.map(crate::timestamps::rfc3339),
                 ],
             )
             .map_err(|err| DbError::from_rusqlite_error("insert user fixture failed", err))?;
@@ -382,7 +379,7 @@ mod tests {
     fn insert_paid_snapshot(
         user_id: UserId,
         tier: &str,
-        subscription_valid_until: Option<DateTime<Utc>>,
+        subscription_valid_until: Option<Timestamp>,
     ) {
         with_db_mut(|conn| {
             conn.execute(
@@ -393,11 +390,11 @@ mod tests {
                 params![
                     ulid::Ulid::new().to_string(),
                     user_id.to_string(),
-                    fixed_now().to_rfc3339(),
+                    crate::timestamps::rfc3339(fixed_now()),
                     ulid::Ulid::new().to_string(),
                     ulid::Ulid::new().to_string(),
                     tier,
-                    subscription_valid_until.map(|value| value.to_rfc3339()),
+                    subscription_valid_until.map(crate::timestamps::rfc3339),
                 ],
             )
             .map_err(|err| {
@@ -408,7 +405,7 @@ mod tests {
         .expect("snapshot fixture should insert");
     }
 
-    fn candidate_ids(now: DateTime<Utc>) -> Vec<UserId> {
+    fn candidate_ids(now: Timestamp) -> Vec<UserId> {
         list_deletion_candidates(now, 100)
             .expect("candidate query should succeed")
             .into_iter()
@@ -451,14 +448,18 @@ mod tests {
         .expect("password credential count should succeed")
     }
 
-    fn insert_password_credential(user_id: UserId, now: DateTime<Utc>) -> String {
+    fn insert_password_credential(user_id: UserId, now: Timestamp) -> String {
         let credential_id = ulid::Ulid::new().to_string();
         with_db_mut(|conn| {
             conn.execute(
                 "INSERT INTO auth_credentials \
                  (credential_id, user_id, auth_method, is_primary, created_at) \
                  VALUES (?1, ?2, 'password', 1, ?3)",
-                params![credential_id, user_id.to_string(), now.to_rfc3339()],
+                params![
+                    credential_id,
+                    user_id.to_string(),
+                    crate::timestamps::rfc3339(now)
+                ],
             )
             .map_err(|err| {
                 DbError::from_rusqlite_error("insert auth credential fixture failed", err)
@@ -477,13 +478,13 @@ mod tests {
         credential_id
     }
 
-    fn insert_app_user_preferences(user_id: UserId, now: DateTime<Utc>) {
+    fn insert_app_user_preferences(user_id: UserId, now: Timestamp) {
         with_db_mut(|conn| {
             conn.execute(
                 "INSERT INTO app_user_preferences \
                  (user_id, price_fetching_enabled, created_at, updated_at) \
                  VALUES (?1, 1, ?2, ?2)",
-                params![user_id.to_string(), now.to_rfc3339()],
+                params![user_id.to_string(), crate::timestamps::rfc3339(now)],
             )
             .map_err(|err| {
                 DbError::from_rusqlite_error("insert app user preferences fixture failed", err)
@@ -502,7 +503,7 @@ mod tests {
         .expect("foreign keys should disable");
     }
 
-    fn insert_expired_session(user_id: UserId, now: DateTime<Utc>) {
+    fn insert_expired_session(user_id: UserId, now: Timestamp) {
         with_db_mut(|conn| {
             conn.execute(
                 "INSERT INTO sessions \
@@ -512,9 +513,9 @@ mod tests {
                     ulid::Ulid::new().to_string(),
                     user_id.to_string(),
                     format!("token_hash_{user_id}"),
-                    (now - ChronoDuration::days(200)).to_rfc3339(),
-                    (now - ChronoDuration::days(199)).to_rfc3339(),
-                    (now - ChronoDuration::days(199)).to_rfc3339(),
+                    crate::timestamps::rfc3339(now - SignedDuration::from_hours(24 * 200)),
+                    crate::timestamps::rfc3339(now - SignedDuration::from_hours(24 * 199)),
+                    crate::timestamps::rfc3339(now - SignedDuration::from_hours(24 * 199)),
                 ],
             )
             .map_err(|err| DbError::from_rusqlite_error("insert session fixture failed", err))?;
@@ -523,7 +524,7 @@ mod tests {
         .expect("expired session should insert");
     }
 
-    fn insert_legal_acceptance(user_id: UserId, now: DateTime<Utc>) {
+    fn insert_legal_acceptance(user_id: UserId, now: Timestamp) {
         with_db_mut(|conn| {
             conn.execute(
                 "INSERT INTO legal_acceptances \
@@ -532,7 +533,7 @@ mod tests {
                 params![
                     ulid::Ulid::new().to_string(),
                     user_id.to_string(),
-                    now.to_rfc3339(),
+                    crate::timestamps::rfc3339(now),
                 ],
             )
             .map_err(|err| {
@@ -551,42 +552,66 @@ mod tests {
         let inactive_free = unique_user_id();
         insert_user(
             inactive_free,
-            now - ChronoDuration::days(220),
-            Some(now - ChronoDuration::days(181)),
+            now - SignedDuration::from_hours(24 * 220),
+            Some(now - SignedDuration::from_hours(24 * 181)),
         );
 
         let created_fallback = unique_user_id();
-        insert_user(created_fallback, now - ChronoDuration::days(181), None);
+        insert_user(
+            created_fallback,
+            now - SignedDuration::from_hours(24 * 181),
+            None,
+        );
 
         let recent_login = unique_user_id();
         insert_user(
             recent_login,
-            now - ChronoDuration::days(400),
-            Some(now - ChronoDuration::days(10)),
+            now - SignedDuration::from_hours(24 * 400),
+            Some(now - SignedDuration::from_hours(24 * 10)),
         );
 
         let active_paid = unique_user_id();
-        insert_user(active_paid, now - ChronoDuration::days(220), None);
-        insert_paid_snapshot(active_paid, "premium", Some(now + ChronoDuration::days(30)));
+        insert_user(
+            active_paid,
+            now - SignedDuration::from_hours(24 * 220),
+            None,
+        );
+        insert_paid_snapshot(
+            active_paid,
+            "premium",
+            Some(now + SignedDuration::from_hours(24 * 30)),
+        );
 
         let lapsed_inside_grace = unique_user_id();
-        insert_user(lapsed_inside_grace, now - ChronoDuration::days(220), None);
+        insert_user(
+            lapsed_inside_grace,
+            now - SignedDuration::from_hours(24 * 220),
+            None,
+        );
         insert_paid_snapshot(
             lapsed_inside_grace,
             "basic",
-            Some(now - ChronoDuration::days(100)),
+            Some(now - SignedDuration::from_hours(24 * 100)),
         );
 
         let lapsed_after_grace = unique_user_id();
-        insert_user(lapsed_after_grace, now - ChronoDuration::days(500), None);
+        insert_user(
+            lapsed_after_grace,
+            now - SignedDuration::from_hours(24 * 500),
+            None,
+        );
         insert_paid_snapshot(
             lapsed_after_grace,
             "premium",
-            Some(now - ChronoDuration::days(400)),
+            Some(now - SignedDuration::from_hours(24 * 400)),
         );
 
         let unknown_paid_expiry = unique_user_id();
-        insert_user(unknown_paid_expiry, now - ChronoDuration::days(500), None);
+        insert_user(
+            unknown_paid_expiry,
+            now - SignedDuration::from_hours(24 * 500),
+            None,
+        );
         insert_paid_snapshot(unknown_paid_expiry, "premium", None);
 
         let ids = candidate_ids(now);
@@ -606,8 +631,8 @@ mod tests {
         let oldest = unique_user_id();
         let newest = unique_user_id();
 
-        insert_user(oldest, now - ChronoDuration::days(300), None);
-        insert_user(newest, now - ChronoDuration::days(250), None);
+        insert_user(oldest, now - SignedDuration::from_hours(24 * 300), None);
+        insert_user(newest, now - SignedDuration::from_hours(24 * 250), None);
 
         let ids = list_deletion_candidates(now, 1)
             .expect("candidate query should succeed")
@@ -623,13 +648,17 @@ mod tests {
         let guard = acquire_test_runtime().expect("test runtime");
         let now = fixed_now();
         let user_id = unique_user_id();
-        insert_user(user_id, now - ChronoDuration::days(220), None);
+        insert_user(user_id, now - SignedDuration::from_hours(24 * 220), None);
         crate::db::initialize_user_db_for_test(user_id).expect("user db should initialize");
         let credential_id = insert_password_credential(user_id, now);
         insert_app_user_preferences(user_id, now);
         insert_expired_session(user_id, now);
         insert_legal_acceptance(user_id, now);
-        insert_paid_snapshot(user_id, "free", Some(now + ChronoDuration::days(30)));
+        insert_paid_snapshot(
+            user_id,
+            "free",
+            Some(now + SignedDuration::from_hours(24 * 30)),
+        );
 
         let project_dir = guard.runtime_context().project_dir().to_path_buf();
         let user_dir = user_dir_from_project_dir(&project_dir, user_id);
@@ -657,7 +686,7 @@ mod tests {
         drop(guard);
         let now = fixed_now();
         let user_id = unique_user_id();
-        insert_user(user_id, now - ChronoDuration::days(220), None);
+        insert_user(user_id, now - SignedDuration::from_hours(24 * 220), None);
         let credential_id = insert_password_credential(user_id, now);
         insert_app_user_preferences(user_id, now);
         disable_app_db_foreign_keys();
@@ -675,7 +704,7 @@ mod tests {
         let _guard = acquire_test_runtime().expect("test runtime");
         let now = fixed_now();
         let user_id = unique_user_id();
-        insert_user(user_id, now - ChronoDuration::days(220), None);
+        insert_user(user_id, now - SignedDuration::from_hours(24 * 220), None);
         crate::db::initialize_user_db_for_test(user_id).expect("user db should initialize");
         crate::auth::session::create_session_with_duration(
             user_id,
@@ -697,7 +726,7 @@ mod tests {
         let _guard = acquire_test_runtime().expect("test runtime");
         let now = fixed_now();
         let user_id = unique_user_id();
-        insert_user(user_id, now - ChronoDuration::days(220), None);
+        insert_user(user_id, now - SignedDuration::from_hours(24 * 220), None);
         insert_legal_acceptance(user_id, now);
 
         let summary =
@@ -732,7 +761,7 @@ mod tests {
         let guard = acquire_test_runtime().expect("test runtime");
         let now = fixed_now();
         let user_id = unique_user_id();
-        let old_activity_at = now - ChronoDuration::days(220);
+        let old_activity_at = now - SignedDuration::from_hours(24 * 220);
         insert_user(user_id, old_activity_at, None);
         let stale_candidate = DeletionCandidate {
             user_id,
@@ -743,7 +772,7 @@ mod tests {
             conn.execute(
                 "UPDATE users SET last_login_at = ?1 WHERE user_id = ?2",
                 params![
-                    (now - ChronoDuration::days(1)).to_rfc3339(),
+                    crate::timestamps::rfc3339(now - SignedDuration::from_hours(24)),
                     user_id.to_string(),
                 ],
             )
@@ -765,7 +794,7 @@ mod tests {
         let _guard = acquire_test_runtime().expect("test runtime");
         let now = fixed_now();
         let user_id = unique_user_id();
-        insert_user(user_id, now - ChronoDuration::days(220), None);
+        insert_user(user_id, now - SignedDuration::from_hours(24 * 220), None);
         let capability_id = CapabilityId::from_bytes([50_u8; 32]);
         crate::db::insert_active_client_capability(&ClientCapabilityRecord {
             capability_id,
@@ -775,7 +804,7 @@ mod tests {
             wrap_nonce: Some(vec![2_u8; 12]),
             permission: ClientPermission::BalancesRead,
             permission_cap: None,
-            created_at: now - ChronoDuration::days(1),
+            created_at: now - SignedDuration::from_hours(24),
             expires_at: None,
             last_used_at: None,
             revoked_at: None,
@@ -796,7 +825,7 @@ mod tests {
         let guard = acquire_test_runtime().expect("test runtime");
         let now = fixed_now();
         let user_id = unique_user_id();
-        let activity_at = now - ChronoDuration::days(220);
+        let activity_at = now - SignedDuration::from_hours(24 * 220);
         insert_user(user_id, activity_at, None);
         crate::db::initialize_user_db_for_test(user_id).expect("user db should initialize");
         let project_dir = guard.runtime_context().project_dir().to_path_buf();

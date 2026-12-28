@@ -13,9 +13,9 @@ use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD},
 };
-use chrono::{Duration, TimeZone, Utc};
 use dioxus::fullstack::StatusCode;
 use ed25519_dalek::{Signer, SigningKey};
+use jiff::{SignedDuration as Duration, Timestamp};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{Cursor, Read, Write};
@@ -200,7 +200,7 @@ fn invalid_management_secret() -> Response {
 }
 
 fn transfer_token_claims(holder: EntitlementHolderId) -> TokenClaims {
-    let now = Utc::now();
+    let now = Timestamp::now();
     TokenClaims {
         token_id: TokenId::from_str(TRANSFER_TOKEN_ID).expect("test token id should parse"),
         subscription_subject_id: SubscriptionSubjectId::from_str(TRANSFER_SUBSCRIPTION_SUBJECT_ID)
@@ -210,9 +210,9 @@ fn transfer_token_claims(holder: EntitlementHolderId) -> TokenClaims {
         capability_set_id: Some("capset_premium_v1".to_string()),
         capability_schema_version: CAPABILITY_SCHEMA_VERSION_V3,
         capabilities: EntitlementCapabilities::v3_from_parts(50, 50000, true),
-        subscription_valid_until: now + Duration::days(365),
-        token_expires_at: now + Duration::days(7),
-        issued_at: now - Duration::minutes(1),
+        subscription_valid_until: now + Duration::from_hours(24 * 365),
+        token_expires_at: now + Duration::from_hours(24 * 7),
+        issued_at: now - Duration::from_mins(1),
     }
 }
 
@@ -489,7 +489,7 @@ fn assert_imported_xpub_bootstrap_state(user_id: UserId) {
 }
 
 fn seed_premium_transfer_state(user_id: UserId) {
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     crate::db::payments::load_or_create_payment_subject(user_id, now)
         .expect("payment subject should be created");
     let management_secret =
@@ -616,8 +616,8 @@ async fn test_download_hledger_happy_path_unencrypted() {
     let owned = "0x52908400098527886E0F7030069857D2E4169EE7";
     let external = "0x1111111111111111111111111111111111111111";
     let mined_at = |day| {
-        Utc.with_ymd_and_hms(2026, 2, day, 12, 0, 0)
-            .single()
+        jiff::tz::Offset::UTC
+            .to_timestamp(jiff::civil::datetime(2026, 2, day, 12, 0, 0, 0))
             .expect("valid mined time")
     };
     let make_tx =

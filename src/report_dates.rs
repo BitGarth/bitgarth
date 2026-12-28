@@ -1,6 +1,5 @@
 use crate::models::UserTimezone;
-use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Utc};
-use chrono_tz::Tz;
+use jiff::{Timestamp, civil::Date};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DateBoundaryKind {
@@ -10,8 +9,8 @@ pub(crate) enum DateBoundaryKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LocalReportDateRange {
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,26 +19,26 @@ pub(crate) enum LocalReportDateRangeError {
 }
 
 impl LocalReportDateRange {
-    pub(crate) fn new(from: NaiveDate, to: NaiveDate) -> Result<Self, LocalReportDateRangeError> {
+    pub(crate) fn new(from: Date, to: Date) -> Result<Self, LocalReportDateRangeError> {
         if from > to {
             return Err(LocalReportDateRangeError::InvertedRange);
         }
         Ok(Self { from, to })
     }
 
-    pub(crate) fn from(self) -> NaiveDate {
+    pub(crate) fn from(self) -> Date {
         self.from
     }
 
-    pub(crate) fn to(self) -> NaiveDate {
+    pub(crate) fn to(self) -> Date {
         self.to
     }
 
     /// `Some(year)` when the range spans exactly Jan 1 – Dec 31 of one calendar year.
-    pub(crate) fn full_calendar_year(self) -> Option<i32> {
+    pub(crate) fn full_calendar_year(self) -> Option<i16> {
         let year = self.from.year();
         let starts_on_jan_first = self.from.month() == 1 && self.from.day() == 1;
-        let ends_on_dec_last = self.to == NaiveDate::from_ymd_opt(year, 12, 31)?;
+        let ends_on_dec_last = self.to == Date::new(year, 12, 31).ok()?;
         if starts_on_jan_first && ends_on_dec_last {
             Some(year)
         } else {
@@ -49,12 +48,8 @@ impl LocalReportDateRange {
 }
 
 /// Full calendar-year range (Jan 1 – Dec 31) for `year`.
-pub(crate) fn calendar_year_range(year: i32) -> Option<LocalReportDateRange> {
-    LocalReportDateRange::new(
-        NaiveDate::from_ymd_opt(year, 1, 1)?,
-        NaiveDate::from_ymd_opt(year, 12, 31)?,
-    )
-    .ok()
+pub(crate) fn calendar_year_range(year: i16) -> Option<LocalReportDateRange> {
+    LocalReportDateRange::new(Date::new(year, 1, 1).ok()?, Date::new(year, 12, 31).ok()?).ok()
 }
 
 /// The year the dial should display for `range`, or `None` for a custom span.
@@ -64,7 +59,7 @@ pub(crate) fn calendar_year_range(year: i32) -> Option<LocalReportDateRange> {
 pub(crate) fn displayed_calendar_year(
     range: LocalReportDateRange,
     current_year_preset: Option<LocalReportDateRange>,
-) -> Option<i32> {
+) -> Option<i16> {
     if let Some(year) = range.full_calendar_year() {
         return Some(year);
     }
@@ -78,8 +73,8 @@ pub(crate) fn displayed_calendar_year(
 /// Stepping onto the current year reuses `current_year_preset` (so a year-to-date
 /// span is preserved); any other year uses the full calendar year.
 pub(crate) fn dial_year_range(
-    target_year: i32,
-    current_year: i32,
+    target_year: i16,
+    current_year: i16,
     current_year_preset: Option<LocalReportDateRange>,
 ) -> Option<LocalReportDateRange> {
     if target_year == current_year {
@@ -98,88 +93,47 @@ impl std::fmt::Display for LocalReportDateRangeError {
 }
 
 pub(crate) fn local_report_date_to_utc_boundary(
-    date: NaiveDate,
+    date: Date,
     timezone: UserTimezone,
     kind: DateBoundaryKind,
-) -> DateTime<Utc> {
-    let tz: Tz = timezone.into();
+) -> Timestamp {
+    let zone = timezone.zone();
+    let boundary = |day: Date| {
+        let midnight = day.at(0, 0, 0, 0);
+        // Prefer the first occurrence of midnight, or the first valid minute
+        // after a gap. Keep the UTC fallback for dates skipped entirely.
+        for minute in 0..=180 {
+            let candidate = midnight + jiff::SignedDuration::from_mins(minute);
+            let local = zone.to_ambiguous_timestamp(candidate);
+            if !matches!(local.offset(), jiff::tz::AmbiguousOffset::Gap { .. }) {
+                return local.earlier().unwrap_or(Timestamp::MAX);
+            }
+        }
+        jiff::tz::Offset::UTC
+            .to_timestamp(midnight)
+            .unwrap_or(Timestamp::MAX)
+    };
     match kind {
-        DateBoundaryKind::StartOfDay => {
-            let naive = match date.and_hms_opt(0, 0, 0) {
-                Some(value) => value,
-                None => {
-                    return DateTime::<Utc>::from_naive_utc_and_offset(
-                        date.and_time(chrono::NaiveTime::MIN),
-                        Utc,
-                    );
-                }
-            };
-            resolve_local_datetime(tz, naive).with_timezone(&Utc)
-        }
-        DateBoundaryKind::EndOfDay => {
-            let next_day = match date.succ_opt() {
-                Some(value) => value,
-                None => {
-                    let naive = match date.and_hms_opt(23, 59, 59) {
-                        Some(value) => value,
-                        None => {
-                            return DateTime::<Utc>::from_naive_utc_and_offset(
-                                date.and_time(chrono::NaiveTime::MIN),
-                                Utc,
-                            );
-                        }
-                    };
-                    return resolve_local_datetime(tz, naive).with_timezone(&Utc);
-                }
-            };
-            let next_day_start = match next_day.and_hms_opt(0, 0, 0) {
-                Some(value) => value,
-                None => {
-                    return DateTime::<Utc>::from_naive_utc_and_offset(
-                        next_day.and_time(chrono::NaiveTime::MIN),
-                        Utc,
-                    );
-                }
-            };
-            (resolve_local_datetime(tz, next_day_start).with_timezone(&Utc)) - Duration::seconds(1)
-        }
+        DateBoundaryKind::StartOfDay => boundary(date),
+        DateBoundaryKind::EndOfDay => date
+            .tomorrow()
+            .map(|next| boundary(next) - jiff::SignedDuration::from_secs(1))
+            .unwrap_or(Timestamp::MAX),
     }
-}
-
-fn resolve_local_datetime(timezone: Tz, naive: NaiveDateTime) -> DateTime<Tz> {
-    match timezone.from_local_datetime(&naive) {
-        LocalResult::Single(value) => value,
-        LocalResult::Ambiguous(first, _) => first,
-        LocalResult::None => resolve_shifted_local_datetime(timezone, naive),
-    }
-}
-
-fn resolve_shifted_local_datetime(timezone: Tz, naive: NaiveDateTime) -> DateTime<Tz> {
-    let mut candidate = naive;
-    for _ in 0..180 {
-        candidate += Duration::minutes(1);
-        match timezone.from_local_datetime(&candidate) {
-            LocalResult::Single(value) => return value,
-            LocalResult::Ambiguous(first, _) => return first,
-            LocalResult::None => {}
-        }
-    }
-
-    DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc).with_timezone(&timezone)
 }
 
 #[cfg(all(test, not(bitgarth_db_unit_only)))]
 mod tests {
     use super::*;
 
-    fn date(year: i32, month: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(year, month, day).expect("valid date")
+    fn date(year: i16, month: i8, day: i8) -> Date {
+        Date::new(year, month, day).expect("valid date")
     }
 
     #[test]
     fn local_report_date_range_accepts_ordered_dates() {
-        let from = NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date");
-        let to = NaiveDate::from_ymd_opt(2026, 12, 31).expect("valid date");
+        let from = Date::new(2026, 1, 1).expect("valid date");
+        let to = Date::new(2026, 12, 31).expect("valid date");
 
         let range = LocalReportDateRange::new(from, to).expect("range should validate");
         assert_eq!(range.from(), from);
@@ -243,60 +197,81 @@ mod tests {
 
     #[test]
     fn local_report_date_range_rejects_inverted_dates() {
-        let from = NaiveDate::from_ymd_opt(2026, 12, 31).expect("valid date");
-        let to = NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date");
+        let from = Date::new(2026, 12, 31).expect("valid date");
+        let to = Date::new(2026, 1, 1).expect("valid date");
 
         let result = LocalReportDateRange::new(from, to);
         assert_eq!(result, Err(LocalReportDateRangeError::InvertedRange));
     }
 
     #[test]
+    fn transaction_filter_boundaries_recover_the_selected_local_day() {
+        let day = date(2026, 3, 8);
+        for name in ["Asia/Tokyo", "America/New_York"] {
+            let zone: UserTimezone = name.parse().unwrap();
+            for kind in [DateBoundaryKind::StartOfDay, DateBoundaryKind::EndOfDay] {
+                let at = local_report_date_to_utc_boundary(day, zone, kind);
+                assert_eq!(zone.local_date(at), day);
+            }
+        }
+    }
+
+    #[test]
     fn start_of_day_uses_user_timezone_in_winter() {
-        let date = NaiveDate::from_ymd_opt(2026, 1, 21).expect("valid date");
+        let date = Date::new(2026, 1, 21).expect("valid date");
         let boundary = local_report_date_to_utc_boundary(
             date,
-            UserTimezone("America/New_York".parse().expect("valid timezone")),
+            "America/New_York".parse().expect("valid timezone"),
             DateBoundaryKind::StartOfDay,
         );
 
         assert_eq!(
             boundary,
-            Utc.with_ymd_and_hms(2026, 1, 21, 5, 0, 0)
-                .single()
+            "2026-01-21T05:00:00Z"
+                .parse::<Timestamp>()
                 .expect("valid timestamp")
         );
     }
 
     #[test]
     fn end_of_day_uses_user_timezone_in_winter() {
-        let date = NaiveDate::from_ymd_opt(2026, 1, 21).expect("valid date");
+        let date = Date::new(2026, 1, 21).expect("valid date");
         let boundary = local_report_date_to_utc_boundary(
             date,
-            UserTimezone("America/New_York".parse().expect("valid timezone")),
+            "America/New_York".parse().expect("valid timezone"),
             DateBoundaryKind::EndOfDay,
         );
 
         assert_eq!(
             boundary,
-            Utc.with_ymd_and_hms(2026, 1, 22, 4, 59, 59)
-                .single()
+            "2026-01-22T04:59:59Z"
+                .parse::<Timestamp>()
                 .expect("valid timestamp")
         );
     }
 
     #[test]
+    fn repeated_hour_is_included_in_the_report_day() {
+        let day = date(2026, 10, 25);
+        let zone = "Europe/Amsterdam".parse().unwrap();
+        let start = local_report_date_to_utc_boundary(day, zone, DateBoundaryKind::StartOfDay);
+        let end = local_report_date_to_utc_boundary(day, zone, DateBoundaryKind::EndOfDay);
+        assert_eq!(end.duration_since(start).as_secs() + 1, 25 * 3600);
+    }
+
+    #[test]
     fn end_of_day_handles_dst_short_day() {
-        let date = NaiveDate::from_ymd_opt(2026, 3, 29).expect("valid date");
+        let date = Date::new(2026, 3, 29).expect("valid date");
         let boundary = local_report_date_to_utc_boundary(
             date,
-            UserTimezone("Europe/Amsterdam".parse().expect("valid timezone")),
+            "Europe/Amsterdam".parse().expect("valid timezone"),
             DateBoundaryKind::EndOfDay,
         );
 
         assert_eq!(
             boundary,
-            Utc.with_ymd_and_hms(2026, 3, 29, 21, 59, 59)
-                .single()
+            "2026-03-29T21:59:59Z"
+                .parse::<Timestamp>()
                 .expect("valid timestamp")
         );
     }

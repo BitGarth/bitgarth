@@ -5,7 +5,7 @@ use crate::db::error::DbError;
 use crate::db::user_db::{with_user_db, with_user_db_mut};
 use crate::models::UserId;
 use crate::wallets::{DigitalAssetAddressId, Network, SyncedAssetId};
-use chrono::Utc;
+use jiff::Timestamp;
 use rusqlite::params;
 
 #[test]
@@ -26,7 +26,7 @@ fn insert_raw_mempool_tx_version_reuses_current_head_for_exact_duplicate() {
         r#"{"txid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01","vin":[],"vout":[],"status":{"confirmed":true}}"#,
     );
     let payload_hash_sha256_hex = PayloadSha256Hex::from_payload(&payload_bytes);
-    let first_observed_at = Utc::now();
+    let first_observed_at = Timestamp::now();
 
     let first = insert_raw_mempool_tx_version(
         user_id,
@@ -49,7 +49,7 @@ fn insert_raw_mempool_tx_version_reuses_current_head_for_exact_duplicate() {
             txid: txid.clone(),
             payload_hash_sha256_hex: payload_hash_sha256_hex.clone(),
             payload_bytes: payload_bytes.clone(),
-            first_observed_at: first_observed_at + chrono::Duration::seconds(10),
+            first_observed_at: first_observed_at + jiff::SignedDuration::from_secs(10),
         },
     )
     .expect("second insert should reuse exact duplicate");
@@ -93,7 +93,7 @@ fn raw_mempool_page_observation_rolls_back_when_membership_insert_fails() {
             asset_id: SyncedAssetId::Bitcoin,
             network: Network::Mainnet,
             trigger_kind: SyncRunTriggerKind::Manual,
-            started_at: Utc::now(),
+            started_at: Timestamp::now(),
             summary_json: None,
         },
     )
@@ -109,7 +109,7 @@ fn raw_mempool_page_observation_rolls_back_when_membership_insert_fails() {
             txid: sample_txid("0a"),
             payload_hash_sha256_hex: PayloadSha256Hex::from_payload(&payload),
             payload_bytes: payload,
-            first_observed_at: Utc::now(),
+            first_observed_at: Timestamp::now(),
         },
     )
     .expect("raw version should insert");
@@ -128,7 +128,7 @@ fn raw_mempool_page_observation_rolls_back_when_membership_insert_fails() {
                 item_count: 2,
             },
             raw_version_ids: vec![version.raw_version_id, version.raw_version_id],
-            observed_at: Utc::now(),
+            observed_at: Timestamp::now(),
         },
     );
 
@@ -166,7 +166,7 @@ fn load_observed_raw_mempool_transactions_for_observation_set_orders_by_page_ite
             asset_id: SyncedAssetId::Bitcoin,
             network: Network::Mainnet,
             trigger_kind: SyncRunTriggerKind::Manual,
-            started_at: Utc::now(),
+            started_at: Timestamp::now(),
             summary_json: None,
         },
     )
@@ -181,7 +181,7 @@ fn load_observed_raw_mempool_transactions_for_observation_set_orders_by_page_ite
             scope_address_id: address_id,
             page_cursor: None,
             page_kind: MempoolPageKind::FirstPage,
-            attempted_at: Utc::now(),
+            attempted_at: Timestamp::now(),
             outcome: RequestAttemptOutcome::HttpResponse(RequestAttemptHttpResponse {
                 http_status_code: HttpStatusCode::try_new(429).expect("http status code"),
                 response_headers_json: None,
@@ -197,7 +197,7 @@ fn load_observed_raw_mempool_transactions_for_observation_set_orders_by_page_ite
         source_connection_id.clone(),
         RawObservationSetGroupingKind::MempoolAddress,
         r#"{"page_kind":"first_page","page_cursor":null}"#,
-        Utc::now(),
+        Timestamp::now(),
     );
 
     let first_txid = sample_txid("0b");
@@ -216,7 +216,7 @@ fn load_observed_raw_mempool_transactions_for_observation_set_orders_by_page_ite
             txid: first_txid.clone(),
             payload_hash_sha256_hex: PayloadSha256Hex::from_payload(&first_payload),
             payload_bytes: first_payload,
-            first_observed_at: Utc::now(),
+            first_observed_at: Timestamp::now(),
         },
     )
     .expect("first raw version should insert");
@@ -228,7 +228,7 @@ fn load_observed_raw_mempool_transactions_for_observation_set_orders_by_page_ite
             txid: second_txid.clone(),
             payload_hash_sha256_hex: PayloadSha256Hex::from_payload(&second_payload),
             payload_bytes: second_payload,
-            first_observed_at: Utc::now(),
+            first_observed_at: Timestamp::now(),
         },
     )
     .expect("second raw version should insert");
@@ -241,7 +241,7 @@ fn load_observed_raw_mempool_transactions_for_observation_set_orders_by_page_ite
             raw_observation_set_id: observation_set.raw_observation_set_id,
             raw_mempool_transaction_version_id: second_version.raw_version_id,
             page_item_index: 1,
-            observed_at: Utc::now(),
+            observed_at: Timestamp::now(),
         },
     )
     .expect("second observation should insert");
@@ -253,7 +253,7 @@ fn load_observed_raw_mempool_transactions_for_observation_set_orders_by_page_ite
             raw_observation_set_id: observation_set.raw_observation_set_id,
             raw_mempool_transaction_version_id: first_version.raw_version_id,
             page_item_index: 0,
-            observed_at: Utc::now(),
+            observed_at: Timestamp::now(),
         },
     )
     .expect("first observation should insert");
@@ -291,7 +291,7 @@ fn insert_raw_mempool_tx_version_tracks_lineage_and_creates_fresh_head_on_revers
     let payload_b = sample_payload(
         r#"{"txid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa13","status":{"confirmed":false}}"#,
     );
-    let observed_at = Utc::now();
+    let observed_at = Timestamp::now();
     let source_connection_id_for_query = source_connection_id.clone();
 
     let first = insert_raw_mempool_tx_version(
@@ -314,7 +314,7 @@ fn insert_raw_mempool_tx_version_tracks_lineage_and_creates_fresh_head_on_revers
             txid: txid.clone(),
             payload_hash_sha256_hex: PayloadSha256Hex::from_payload(&payload_b),
             payload_bytes: payload_b,
-            first_observed_at: observed_at + chrono::Duration::seconds(1),
+            first_observed_at: observed_at + jiff::SignedDuration::from_secs(1),
         },
     )
     .expect("second raw version should insert");
@@ -326,7 +326,7 @@ fn insert_raw_mempool_tx_version_tracks_lineage_and_creates_fresh_head_on_revers
             txid: txid.clone(),
             payload_hash_sha256_hex: PayloadSha256Hex::from_payload(&payload_a),
             payload_bytes: payload_a,
-            first_observed_at: observed_at + chrono::Duration::seconds(2),
+            first_observed_at: observed_at + jiff::SignedDuration::from_secs(2),
         },
     )
     .expect("third raw version should insert a fresh head");
@@ -389,7 +389,7 @@ fn load_current_raw_mempool_transaction_heads_returns_one_head_per_txid() {
         Network::Mainnet,
         address_id,
     );
-    let observed_at = Utc::now();
+    let observed_at = Timestamp::now();
     let txid_a = sample_txid("41");
     let txid_b = sample_txid("42");
 
@@ -419,7 +419,7 @@ fn load_current_raw_mempool_transaction_heads_returns_one_head_per_txid() {
                 txid,
                 payload_hash_sha256_hex: PayloadSha256Hex::from_payload(&payload_bytes),
                 payload_bytes,
-                first_observed_at: observed_at + chrono::Duration::seconds(seconds),
+                first_observed_at: observed_at + jiff::SignedDuration::from_secs(seconds),
             },
         )
         .expect("raw version should insert");

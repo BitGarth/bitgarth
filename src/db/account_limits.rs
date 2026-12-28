@@ -9,7 +9,7 @@ use crate::db::user_db::with_user_db;
 use crate::models::UserId;
 use crate::payments::types::{AccountAllowancePolicy, FeatureEntitlements};
 use crate::wallets::{DigitalAssetAccountId, SyncedAssetId, WalletAccountId};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{Connection, Transaction};
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
@@ -168,7 +168,7 @@ fn query_native_account_modes(
             account_id: DigitalAssetAccountId::from_str(&id)
                 .map_err(|err| DbError::new(format!("Invalid native account id: {err}")))?,
             admitted_at: admitted_at
-                .parse::<DateTime<Utc>>()
+                .parse::<Timestamp>()
                 .map_err(|err| DbError::new(format!("Invalid native admitted_at: {err}")))?,
             supports_balance_sync: capabilities.supports_balance_only_sync
                 || capabilities.supports_transaction_sync,
@@ -306,11 +306,9 @@ fn query_supported_account_limit_records(
             account_id: WalletAccountId::from_str(&account_id_raw)
                 .map_err(|err| DbError::new(format!("Invalid supported account id: {err}")))?,
             kind: parse_supported_account_kind(&kind_raw)?,
-            created_at: DateTime::parse_from_rfc3339(&created_at_raw)
-                .map(|value| value.with_timezone(&Utc))
-                .map_err(|err| {
-                    DbError::new(format!("Invalid supported account created_at: {err}"))
-                })?,
+            created_at: created_at_raw.parse::<Timestamp>().map_err(|err| {
+                DbError::new(format!("Invalid supported account created_at: {err}"))
+            })?,
         });
     }
 
@@ -334,13 +332,14 @@ mod tests {
     use crate::db::{acquire_test_runtime, with_user_db_mut};
     use crate::models::UserId;
     use crate::wallets::{IdentitySource, WalletId};
-    use chrono::{TimeZone, Utc};
     use rusqlite::params;
 
-    fn timestamp(second: u32) -> String {
-        Utc.with_ymd_and_hms(2026, 6, 18, 12, 0, second)
-            .unwrap()
-            .to_rfc3339()
+    fn timestamp(second: i8) -> String {
+        crate::timestamps::rfc3339(
+            jiff::tz::Offset::UTC
+                .to_timestamp(jiff::civil::datetime(2026, 6, 18, 12, 0, second, 0))
+                .unwrap(),
+        )
     }
 
     fn setup_user_with_wallet() -> (UserId, WalletId) {

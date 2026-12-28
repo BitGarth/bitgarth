@@ -26,7 +26,7 @@ use crate::wallets::{
     AccountWithHdKeys, DigitalAssetAccountId, DigitalAssetAddressId, Network, SyncedAssetId,
     WalletId,
 };
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -304,13 +304,13 @@ fn load_address_balance(
 
 pub(in crate::db) fn complete_api_confirmed_balance_with_as_of(
     api_balances: &[AddressApiConfirmedBalanceRow],
-) -> Result<Option<(ApiConfirmedBalance, DateTime<Utc>)>, DbError> {
+) -> Result<Option<(ApiConfirmedBalance, Timestamp)>, DbError> {
     if api_balances.is_empty() {
         return Ok(None);
     }
 
     let mut total = UnsignedAmount::zero();
-    let mut as_of: Option<DateTime<Utc>> = None;
+    let mut as_of: Option<Timestamp> = None;
     for row in api_balances {
         let (Some(balance), Some(observed_at)) = (row.api_confirmed_balance, row.observed_at)
         else {
@@ -1456,7 +1456,7 @@ pub(crate) fn seed_ethereum_account_balances_fixture(
     crate::db::account_transactions::rebuild_account_transaction_ledger(
         user_id,
         account_id,
-        chrono::Utc::now(),
+        jiff::Timestamp::now(),
     )?;
     Ok((account_id, address_id))
 }
@@ -2280,7 +2280,7 @@ mod tests {
                  WHERE address_id = ?3",
                 params![
                     "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-                    completed.to_rfc3339(),
+                    crate::timestamps::rfc3339(completed),
                     address_id.to_string(),
                 ],
             )

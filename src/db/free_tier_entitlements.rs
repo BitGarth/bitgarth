@@ -1,14 +1,14 @@
 use super::error::DbError;
 use crate::payments::free_tier::{FreeTierCapabilities, FreeTierObservation};
 use crate::payments::types::CAPABILITY_SCHEMA_VERSION_V4;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 
 const FREE_TIER_CACHE_ID: &str = "singleton";
 
-fn parse_utc(value: String, context: &str) -> Result<DateTime<Utc>, DbError> {
-    DateTime::parse_from_rfc3339(&value)
-        .map(|value| value.with_timezone(&Utc))
+fn parse_utc(value: String, context: &str) -> Result<Timestamp, DbError> {
+    value
+        .parse::<Timestamp>()
         .map_err(|err| DbError::new(format!("invalid free tier entitlement {context}: {err}")))
 }
 
@@ -83,7 +83,7 @@ pub(crate) fn upsert_free_tier_entitlement_cache(
             "serialize free tier entitlement capabilities JSON: {err}"
         ))
     })?;
-    let observed_at = observation.observed_at.to_rfc3339();
+    let observed_at = crate::timestamps::rfc3339(observation.observed_at);
 
     super::with_db_mut(|conn| {
         conn.execute(
@@ -113,16 +113,17 @@ mod tests {
     use super::*;
     use crate::db::{enable_test_mode, reset_test_db};
     use crate::payments::free_tier::free_tier_capabilities_for_test;
-    use chrono::{TimeZone, Utc};
 
     fn setup() {
         enable_test_mode();
         reset_test_db();
     }
 
-    fn observation(accounts: u16, hour: u32) -> FreeTierObservation {
+    fn observation(accounts: u16, hour: i8) -> FreeTierObservation {
         FreeTierObservation {
-            observed_at: Utc.with_ymd_and_hms(2026, 6, 30, hour, 0, 0).unwrap(),
+            observed_at: jiff::tz::Offset::UTC
+                .to_timestamp(jiff::civil::datetime(2026, 6, 30, hour, 0, 0, 0))
+                .unwrap(),
             capability_schema_version: CAPABILITY_SCHEMA_VERSION_V4,
             capabilities: free_tier_capabilities_for_test(accounts),
         }
@@ -186,7 +187,7 @@ mod tests {
     #[test]
     fn corrupt_capabilities_json_is_an_error_not_a_silent_default() {
         setup();
-        let fetched_at = observation(20, 1).observed_at.to_rfc3339();
+        let fetched_at = crate::timestamps::rfc3339(observation(20, 1).observed_at);
 
         super::super::with_db_mut(|conn| {
             conn.execute(

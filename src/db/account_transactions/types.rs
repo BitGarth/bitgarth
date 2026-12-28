@@ -9,8 +9,7 @@ use crate::db::amount_storage::{
 use crate::db::error::DbError;
 use crate::transactions::{AccountTransactionDirection, ChainTransactionStatus};
 use crate::wallets::{DigitalAssetAccountId, Network, SyncedAssetId, WalletId};
-use chrono::DateTime;
-use chrono::Utc;
+use jiff::Timestamp;
 use std::str::FromStr;
 
 pub(super) use crate::transactions::NativeBalanceState;
@@ -43,7 +42,7 @@ pub(crate) struct AccountTransactionLedgerRow {
     pub(crate) tx_hash: String,
     pub(crate) status: ChainTransactionStatus,
     pub(crate) direction: AccountTransactionDirection,
-    pub(crate) occurred_at: DateTime<Utc>,
+    pub(crate) occurred_at: Timestamp,
     pub(crate) from_addresses: Vec<String>,
     pub(crate) to_addresses: Vec<String>,
     pub(crate) value: UnsignedAmount,
@@ -80,13 +79,13 @@ pub(crate) struct AccountTransactionsPages {
     pub(crate) account_reference: AccountReferenceInfo,
     pub(crate) has_ingested_history: bool,
     pub(crate) current_balance_state: NativeBalanceState,
-    pub(crate) current_balance_checked_at: Option<DateTime<Utc>>,
+    pub(crate) current_balance_checked_at: Option<Timestamp>,
     pub(crate) opening_balance_state: NativeBalanceState,
     pub(crate) opening_balance_reliability: BalanceReliability,
-    pub(crate) opening_balance_date: Option<DateTime<Utc>>,
+    pub(crate) opening_balance_date: Option<Timestamp>,
     pub(crate) closing_balance_state: NativeBalanceState,
     pub(crate) closing_balance_reliability: BalanceReliability,
-    pub(crate) closing_balance_date: Option<DateTime<Utc>>,
+    pub(crate) closing_balance_date: Option<Timestamp>,
     pub(crate) pending: AccountTransactionLedgerPage,
     pub(crate) confirmed: AccountTransactionLedgerPage,
 }
@@ -102,7 +101,7 @@ pub(super) struct NativeBalanceBoundaryResolution {
     pub(super) state: NativeBalanceState,
     pub(super) amount: Option<UnsignedAmount>,
     pub(super) balance_reliability: BalanceReliability,
-    pub(super) balance_date: Option<DateTime<Utc>>,
+    pub(super) balance_date: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

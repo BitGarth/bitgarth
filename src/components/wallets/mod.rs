@@ -17,8 +17,8 @@ mod wallet_card;
 mod wallet_dropdown;
 mod wallet_section;
 
-use chrono::{DateTime, Utc};
 use dioxus::prelude::*;
+use jiff::Timestamp;
 pub(crate) use sync_bridge::{SyncBridgeSignals, use_sync_event_bridge};
 pub(crate) use sync_state::{
     AccountSyncStateMap, AccountSyncStateSignal, SyncRunCompletion, build_account_sync_state_map,
@@ -53,14 +53,14 @@ pub(super) const ACTION_ADD_MANUAL_ASSET_TEST_ID: &str = "wallets-action-add-man
 #[component]
 pub fn Wallets() -> Element {
     let account_sync_state = use_signal(AccountSyncStateMap::new);
-    let mut account_sync_now = use_signal(|| None::<DateTime<Utc>>);
+    let mut account_sync_now = use_signal(|| None::<Timestamp>);
     let global_sync_in_progress = use_signal(|| false);
     use_context_provider(|| account_sync_state);
     use_context_provider(|| account_sync_now);
     use_context_provider(|| global_sync_in_progress);
 
     use_effect(move || {
-        account_sync_now.set(Some(Utc::now()));
+        account_sync_now.set(Some(Timestamp::now()));
     });
 
     let mut link_trezor_requested = use_signal(|| false);

@@ -4,12 +4,12 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use jiff::{SignedDuration as Duration, Timestamp, civil::Date};
 use rust_decimal::{Decimal, RoundingStrategy};
 
 use crate::amounts::{UnsignedAmount, format_unsigned_amount};
 use crate::db::{self, AccountTransactionFlowRow, DbError, PriceOverrideRecord};
-use crate::models::{CurrencyCode, UserId, UserTimezone};
+use crate::models::{CurrencyCode, UserId};
 use crate::report_dates::{DateBoundaryKind, local_report_date_to_utc_boundary};
 use crate::services::price_overrides::PriceSubject;
 use crate::transactions::{AccountTransactionDirection, ChainTransactionStatus};
@@ -20,11 +20,11 @@ use crate::wallets::{
 /// Prices keyed by the exact timestamp they were resolved for.
 pub(crate) struct TransactionPrices {
     pub(crate) currency: CurrencyCode,
-    prices: HashMap<DateTime<Utc>, Decimal>,
+    prices: HashMap<Timestamp, Decimal>,
 }
 
 impl TransactionPrices {
-    fn price_at(&self, at: DateTime<Utc>) -> Option<Decimal> {
+    fn price_at(&self, at: Timestamp) -> Option<Decimal> {
         self.prices.get(&at).copied()
     }
 }
@@ -35,18 +35,18 @@ pub(crate) fn resolve_transaction_prices(
     user_id: UserId,
     asset: SyncedAssetId,
     network: Network,
-    timestamps: &[DateTime<Utc>],
+    timestamps: &[Timestamp],
+    settings: &crate::models::UserSettings,
 ) -> Result<Option<TransactionPrices>, DbError> {
     if network != Network::Mainnet {
         return Ok(None);
     }
-    let settings = db::load_settings(user_id)?;
     let currency = settings.currency.unwrap_or_else(|| {
         crate::settings::default_currency(settings.language.unwrap_or_default())
     });
     let timezone = settings
         .timezone
-        .unwrap_or_else(|| UserTimezone::from(chrono_tz::Tz::UTC));
+        .unwrap_or(crate::models::UserTimezone::UTC);
     let mut prices = HashMap::new();
     let (Some(earliest), Some(latest)) = (timestamps.iter().min(), timestamps.iter().max()) else {
         return Ok(Some(TransactionPrices { currency, prices }));
@@ -59,7 +59,7 @@ pub(crate) fn resolve_transaction_prices(
         user_id,
         subject.clone(),
         currency,
-        *earliest - Duration::days(2),
+        *earliest - Duration::from_hours(48),
         *latest,
     )?;
     let prices_db = settings
@@ -67,10 +67,9 @@ pub(crate) fn resolve_transaction_prices(
         .then(db::open_migrated_prices_db)
         .transpose()?;
 
-    let tz: chrono_tz::Tz = timezone.into();
-    let mut daily: HashMap<NaiveDate, Option<Decimal>> = HashMap::new();
+    let mut daily: HashMap<Date, Option<Decimal>> = HashMap::new();
     for &at in timestamps {
-        let local_date = at.with_timezone(&tz).date_naive();
+        let local_date = timezone.local_date(at);
         let day_start =
             local_report_date_to_utc_boundary(local_date, timezone, DateBoundaryKind::StartOfDay);
         let price = match same_day_override_price(&overrides, day_start, at) {
@@ -106,8 +105,8 @@ pub(crate) fn resolve_transaction_prices(
 /// day and `at`, matching the reports' same-day lookup.
 fn same_day_override_price(
     overrides: &[PriceOverrideRecord],
-    day_start: DateTime<Utc>,
-    at: DateTime<Utc>,
+    day_start: Timestamp,
+    at: Timestamp,
 ) -> Option<Decimal> {
     overrides
         .iter()
@@ -136,7 +135,7 @@ fn fiat_amount(
 
 pub(crate) fn transaction_fiat_view(
     prices: &TransactionPrices,
-    occurred_at: DateTime<Utc>,
+    occurred_at: Timestamp,
     value: UnsignedAmount,
     fee: Option<UnsignedAmount>,
     decimal_precision: u8,
@@ -277,10 +276,8 @@ mod tests {
     use super::*;
     use std::str::FromStr;
 
-    fn at(value: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(value)
-            .expect("valid timestamp")
-            .with_timezone(&Utc)
+    fn at(value: &str) -> Timestamp {
+        value.parse::<Timestamp>().expect("valid timestamp")
     }
 
     fn dec(value: &str) -> Decimal {

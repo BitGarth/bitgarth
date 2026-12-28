@@ -2,9 +2,8 @@ use crate::asset_capabilities::SyncProviderId;
 use crate::auth::session;
 use crate::db::{
     AccountSyncBundle, SyncAddress, cleanup_raw_sync_history_with_compaction,
-    get_hd_account_sync_bundles, get_non_hd_sync_addresses, load_account_labels,
-    load_address_ids_with_activity, load_address_ids_with_pending_txs, load_settings,
-    refresh_account_integration_sync_state,
+    get_hd_account_sync_bundles, get_non_hd_sync_addresses, load_address_ids_with_activity,
+    load_address_ids_with_pending_txs, load_settings, refresh_account_integration_sync_state,
 };
 use crate::models::{SyncHistoryRetentionDays, UserId};
 use crate::tasks::{TriggerSource, publish_transaction_sync_event};
@@ -14,8 +13,8 @@ use crate::transactions::{
     TransactionSyncScope,
 };
 use crate::wallets::DigitalAssetAccountId;
-use chrono::{DateTime, Utc};
 use dioxus::logger::tracing;
+use jiff::Timestamp;
 use std::collections::{HashMap, HashSet};
 
 use super::account_events::{
@@ -31,8 +30,7 @@ use super::context::{
     default_user_transaction_monitor_schedule_hint, is_first_sync,
 };
 use super::cycle::{
-    AccountSyncLogSummary, CycleAccumulator, CycleAccumulatorSnapshot, account_label_for_log,
-    log_account_sync_completed,
+    AccountSyncLogSummary, CycleAccumulator, CycleAccumulatorSnapshot, log_account_sync_completed,
 };
 use super::error::UserTransactionMonitorError;
 use super::executor::{AddressSyncExecutor, recover_interrupted_mempool_account};
@@ -67,13 +65,12 @@ use super::rate_limit::earliest_rate_limit_unblock_for_user;
 
 fn load_sync_run_preload(user_id: UserId) -> Result<SyncRunPreload, UserTransactionMonitorError> {
     let entitlements =
-        crate::payments::entitlements::load_feature_entitlements(user_id, Utc::now())?;
+        crate::payments::entitlements::load_feature_entitlements(user_id, Timestamp::now())?;
     Ok(SyncRunPreload {
         settings: load_settings(user_id)?,
         historical_backfill_enabled: entitlements.historical_backfill_enabled,
         historical_backfill_transactions_per_account: entitlements
             .historical_backfill_transactions_per_account,
-        account_labels: load_account_labels(user_id)?,
         known_activity_address_ids: load_address_ids_with_activity(user_id)?,
         pending_address_ids: load_address_ids_with_pending_txs(user_id)?,
         bitcoin_history_repair_account_ids: load_pending_bitcoin_history_repair_account_ids(
@@ -172,7 +169,7 @@ fn total_sync_account_count(
 
 fn planner_input_for_preload<'a>(
     preload: &'a SyncRunPreload,
-    now_utc: DateTime<Utc>,
+    now_utc: Timestamp,
     source: TriggerSource,
     account_transaction_counts: &'a HashMap<DigitalAssetAccountId, TransactionCount>,
     run_excluded_address_ids: &'a HashSet<crate::wallets::DigitalAssetAddressId>,
@@ -528,7 +525,6 @@ pub(super) fn run_sync_cycle(
                         account_id,
                         AccountSyncLogSummary::from_first_delta(
                             account_id,
-                            account_label_for_log(&preload.account_labels, account_id),
                             asset_id,
                             network,
                             started_at,
@@ -615,7 +611,6 @@ pub(super) fn run_sync_cycle(
         let delta = counters_after.delta_from(counters_before);
         let mut summary = AccountSyncLogSummary::from_first_delta(
             account_id,
-            account_label_for_log(&preload.account_labels, account_id),
             asset_id,
             network,
             started_at,
@@ -675,7 +670,7 @@ pub(super) fn run_sync_cycle(
     Ok(accumulator.into_summary(run.run_id))
 }
 
-fn user_has_unexpired_session(user_id: UserId, now: DateTime<Utc>) -> bool {
+fn user_has_unexpired_session(user_id: UserId, now: Timestamp) -> bool {
     match session::list_users_with_unexpired_sessions_at(now) {
         Ok(users) => users.contains(&user_id),
         Err(_) => {
@@ -702,6 +697,7 @@ pub(super) fn empty_sync_summary(
         pagination_cache_hits: 0,
         total_api_calls: 0,
         rate_limited: Vec::new(),
+        failure_counts: Default::default(),
         failure_error: None,
         bitcoin_history_repair_failure_error: None,
         schedule_hint: default_user_transaction_monitor_schedule_hint(),
@@ -795,7 +791,7 @@ fn load_active_native_accounts_for_entitlements(
 
 fn load_active_native_accounts(
     user_id: UserId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<HashSet<DigitalAssetAccountId>, UserTransactionMonitorError> {
     let entitlements = crate::payments::entitlements::load_feature_entitlements(user_id, now)?;
     load_active_native_accounts_for_entitlements(user_id, &entitlements)
@@ -827,7 +823,7 @@ fn filter_hd_bundles_for_active_native_accounts(
 
 fn reload_has_unfinished_sync_work(
     user_id: UserId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<bool, UserTransactionMonitorError> {
     Ok(!reload_unfinished_sync_integrations(user_id, now)?.is_empty())
 }
@@ -866,7 +862,7 @@ fn load_transaction_page_permission(
 
 pub(crate) fn reload_unfinished_sync_integrations(
     user_id: UserId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<HashSet<SyncIntegrationId>, UserTransactionMonitorError> {
     let entitlements = crate::payments::entitlements::load_feature_entitlements(user_id, now)?;
     let native_modes =
@@ -1024,7 +1020,7 @@ struct SyncCompletionContext<'a> {
     run: RunContext<'a>,
     source: TriggerSource,
     scope: TransactionSyncScope,
-    completed_at: DateTime<Utc>,
+    completed_at: Timestamp,
     aggregate_result: AggregateSyncResult,
     children: ChildCompletionCounts,
 }
@@ -1085,7 +1081,7 @@ struct AutomaticRunFailure {
 
 struct AutomaticRunSuccess {
     summary: UserTransactionMonitorSummary,
-    completed_at: DateTime<Utc>,
+    completed_at: Timestamp,
     aggregate_result: AggregateSyncResult,
     children: ChildCompletionCounts,
 }
@@ -1127,7 +1123,11 @@ fn finish_automatic_run(
                 target: "wallet_sync",
                 run_id = %run.run_id,
                 outcome = success.aggregate_result.as_db_value(),
-                duration_ms = (success.completed_at - run.started_at).num_milliseconds(),
+                total_api_calls = summary.total_api_calls,
+                addresses_synced = summary.addresses_synced.value(),
+                addresses_failed = summary.addresses_failed.value(),
+                addresses_skipped = summary.addresses_skipped.value(),
+                duration_ms = success.completed_at.duration_since(run.started_at).as_millis(),
                 failure_kind,
                 "sync_completed"
             );
@@ -1150,7 +1150,7 @@ fn finish_automatic_run(
                 target: "wallet_sync",
                 run_id = %run.run_id,
                 outcome = "failure",
-                duration_ms = (completed_at - run.started_at).num_milliseconds(),
+                duration_ms = completed_at.duration_since(run.started_at).as_millis(),
                 failure_kind = failure.error.log_category(),
                 "sync_completed"
             );
@@ -1545,7 +1545,6 @@ pub(super) fn empty_sync_run_preload() -> SyncRunPreload {
         settings: crate::models::UserSettings::default(),
         historical_backfill_enabled: true,
         historical_backfill_transactions_per_account: u32::MAX,
-        account_labels: HashMap::new(),
         known_activity_address_ids: HashSet::new(),
         pending_address_ids: HashSet::new(),
         bitcoin_history_repair_account_ids: HashSet::new(),
@@ -1832,7 +1831,7 @@ mod tests {
 
     fn successful_automatic_run(
         summary: UserTransactionMonitorSummary,
-        completed_at: DateTime<Utc>,
+        completed_at: Timestamp,
         children: ChildCompletionCounts,
     ) -> AutomaticRunSuccess {
         AutomaticRunSuccess {
@@ -2117,9 +2116,9 @@ mod tests {
         let capabilities = crate::payments::free_tier::free_tier_capabilities_for_test(total);
         crate::db::upsert_free_tier_entitlement_cache(
             &crate::payments::free_tier::FreeTierObservation {
-                observed_at: DateTime::parse_from_rfc3339("2100-01-01T00:00:00Z")
-                    .expect("entitlement time should parse")
-                    .with_timezone(&Utc),
+                observed_at: "2100-01-01T00:00:00Z"
+                    .parse::<Timestamp>()
+                    .expect("entitlement time should parse"),
                 capability_schema_version: crate::payments::types::CAPABILITY_SCHEMA_VERSION_V4,
                 capabilities,
             },
@@ -3932,7 +3931,7 @@ mod tests {
                             id,
                             format!("{index:064x}"),
                             if index == 1 { "pending" } else { "confirmed" },
-                            run.started_at.to_rfc3339(),
+                            crate::timestamps::rfc3339(run.started_at),
                         ],
                     )
                     .map_err(|error| crate::db::DbError::new(error.to_string()))?;
@@ -3947,7 +3946,7 @@ mod tests {
                                 id,
                                 output_index,
                                 address.address_id.to_string(),
-                                run.started_at.to_rfc3339(),
+                                crate::timestamps::rfc3339(run.started_at),
                             ],
                         )
                         .map_err(|error| crate::db::DbError::new(error.to_string()))?;
@@ -4049,6 +4048,7 @@ mod tests {
                 run.user_id,
                 LABEL_MEMPOOL,
                 clock.instant_now(),
+                Some(429),
                 Some(Duration::from_secs(120)),
             );
 
@@ -4078,6 +4078,7 @@ mod tests {
                 run.user_id,
                 LABEL_ETHERSCAN,
                 clock.instant_now(),
+                Some(429),
                 Some(Duration::from_secs(120)),
             );
 
@@ -4120,6 +4121,7 @@ mod tests {
                 run.user_id,
                 LABEL_ETHERSCAN,
                 clock.instant_now(),
+                Some(429),
                 Some(Duration::from_secs(120)),
             );
 
@@ -4338,7 +4340,7 @@ mod tests {
             address.last_result = Some(TransactionSyncResult::Failure);
             address.last_completed_at = Some(
                 run.started_at
-                    - chrono::Duration::from_std(super::super::FAILED_ADDRESS_SYNC_COOLDOWN)
+                    - jiff::SignedDuration::try_from(super::super::FAILED_ADDRESS_SYNC_COOLDOWN)
                         .expect("cooldown should convert"),
             );
             address.consecutive_failure_count =
@@ -4397,7 +4399,7 @@ mod tests {
             address.last_result = Some(TransactionSyncResult::Failure);
             address.last_completed_at = Some(
                 first_run.started_at
-                    - chrono::Duration::from_std(super::super::FAILED_ADDRESS_SYNC_COOLDOWN)
+                    - jiff::SignedDuration::try_from(super::super::FAILED_ADDRESS_SYNC_COOLDOWN)
                         .expect("cooldown should convert"),
             );
             address.consecutive_failure_count =

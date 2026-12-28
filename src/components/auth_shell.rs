@@ -69,13 +69,10 @@ fn apply_authenticated_response(
     mut banner_state: BannerState,
 ) {
     let settings = response.settings.clone();
-    auth_state.set(AuthStatus::Authenticated(response));
+    auth_state.set(AuthStatus::Authenticated(Box::new(response)));
     logged_in_once.set(true);
 
-    let defaults = defaults_for_locale(
-        (settings_state.language)(),
-        (settings_state.timezone)().into(),
-    );
+    let defaults = defaults_for_locale((settings_state.language)(), (settings_state.timezone)());
     settings_state.apply_user_settings_with_defaults(&settings, &defaults);
 
     banner_state.set(None);

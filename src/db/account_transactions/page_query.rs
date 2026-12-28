@@ -73,12 +73,12 @@ pub(super) fn page_total_for_kind(
     if let Some(from_date) = &filters.from_date {
         let idx = param_values.len() + 1;
         query.push_str(&format!("\n           AND occurred_at >= ?{idx}"));
-        param_values.push(Box::new(from_date.to_rfc3339()));
+        param_values.push(Box::new(crate::timestamps::rfc3339(*from_date)));
     }
     if let Some(to_date) = &filters.to_date {
         let idx = param_values.len() + 1;
         query.push_str(&format!("\n           AND occurred_at <= ?{idx}"));
-        param_values.push(Box::new(to_date.to_rfc3339()));
+        param_values.push(Box::new(crate::timestamps::rfc3339(*to_date)));
     }
 
     let param_refs: Vec<&dyn rusqlite::types::ToSql> =
@@ -136,12 +136,12 @@ fn load_page_rows(
     if let Some(from_date) = &page_request.filters.from_date {
         let idx = param_values.len() + 1;
         where_extra.push_str(&format!("\n               AND occurred_at >= ?{idx}"));
-        param_values.push(Box::new(from_date.to_rfc3339()));
+        param_values.push(Box::new(crate::timestamps::rfc3339(*from_date)));
     }
     if let Some(to_date) = &page_request.filters.to_date {
         let idx = param_values.len() + 1;
         where_extra.push_str(&format!("\n               AND occurred_at <= ?{idx}"));
-        param_values.push(Box::new(to_date.to_rfc3339()));
+        param_values.push(Box::new(crate::timestamps::rfc3339(*to_date)));
     }
 
     let limit_idx = param_values.len() + 1;
@@ -425,7 +425,7 @@ pub(crate) fn load_account_transactions_pages(
 pub(crate) struct AccountTransactionFlowRow {
     pub(crate) status: crate::transactions::ChainTransactionStatus,
     pub(crate) direction: crate::transactions::AccountTransactionDirection,
-    pub(crate) occurred_at: chrono::DateTime<chrono::Utc>,
+    pub(crate) occurred_at: jiff::Timestamp,
     pub(crate) value: crate::amounts::UnsignedAmount,
     pub(crate) fee: Option<crate::amounts::UnsignedAmount>,
     pub(crate) closing_balance: Option<crate::amounts::UnsignedAmount>,
@@ -465,12 +465,12 @@ pub(crate) fn load_account_settled_transaction_flows(
         if let Some(from_date) = &filters.from_date {
             let idx = param_values.len() + 1;
             query.push_str(&format!("\n                   AND occurred_at >= ?{idx}"));
-            param_values.push(Box::new(from_date.to_rfc3339()));
+            param_values.push(Box::new(crate::timestamps::rfc3339(*from_date)));
         }
         if let Some(to_date) = &filters.to_date {
             let idx = param_values.len() + 1;
             query.push_str(&format!("\n                   AND occurred_at <= ?{idx}"));
-            param_values.push(Box::new(to_date.to_rfc3339()));
+            param_values.push(Box::new(crate::timestamps::rfc3339(*to_date)));
         }
         let param_refs: Vec<&dyn rusqlite::types::ToSql> =
             param_values.iter().map(|p| p.as_ref()).collect();

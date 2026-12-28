@@ -5,13 +5,13 @@ use crate::transactions::{
     TransactionSyncEvent, TransactionSyncRunId,
 };
 use crate::wallets::DigitalAssetAccountId;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 /// Common context for account-level sync event publication.
 pub(super) struct AccountEventContext {
     pub(super) user_id: UserId,
     pub(super) run_id: TransactionSyncRunId,
-    pub(super) completed_at_utc: DateTime<Utc>,
+    pub(super) completed_at_utc: Timestamp,
     pub(super) account_id: DigitalAssetAccountId,
     pub(super) integration_id: SyncIntegrationId,
 }
@@ -22,7 +22,7 @@ pub(super) struct AccountEventContext {
 /// Event order: account sync started, then account integration sync started.
 pub(super) fn publish_single_address_started_events(
     ctx: &AccountEventContext,
-    started_at_utc: DateTime<Utc>,
+    started_at_utc: Timestamp,
     is_first_sync: bool,
     expected_tx_count: Option<TransactionCount>,
     expected_tx_count_is_lower_bound: Option<bool>,
@@ -59,7 +59,7 @@ pub(super) fn publish_account_sync_failed_events(
     ctx: &AccountEventContext,
     error: SyncErrorMessage,
     rate_limited: Vec<RateLimitedIntegration>,
-    retry_after_utc: Option<DateTime<Utc>>,
+    retry_after_utc: Option<Timestamp>,
 ) {
     publish_transaction_sync_event(
         ctx.user_id,

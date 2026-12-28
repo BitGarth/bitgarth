@@ -6,7 +6,7 @@ use crate::models::UserId;
 use crate::transactions::{TransactionCount, TxHash};
 use crate::wallets::{DigitalAssetAccountId, DigitalAssetAddressId, Network, SyncedAssetId};
 use rusqlite::{OptionalExtension, params};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn map_sync_address_row(
@@ -353,35 +353,6 @@ pub(crate) fn get_sync_addresses_for_account(
         }
 
         Ok(addresses)
-    })
-}
-
-pub(crate) fn load_account_labels(
-    user_id: UserId,
-) -> Result<HashMap<DigitalAssetAccountId, String>, DbError> {
-    with_user_db(user_id, |conn| {
-        let mut stmt = conn
-            .prepare("SELECT id, label FROM digital_asset_accounts")
-            .map_err(|err| {
-                DbError::new(format!("Failed to prepare account labels query: {err}"))
-            })?;
-
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(|err| {
-                DbError::new(format!("Failed to execute account labels query: {err}"))
-            })?;
-
-        let mut labels = HashMap::new();
-        for row_result in rows {
-            let (account_id_raw, label) = row_result
-                .map_err(|err| DbError::new(format!("Failed to map account label row: {err}")))?;
-            let account_id = parse_account_id(&account_id_raw)?;
-            labels.insert(account_id, label);
-        }
-        Ok(labels)
     })
 }
 

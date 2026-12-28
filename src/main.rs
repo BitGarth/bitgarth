@@ -39,6 +39,7 @@ mod report_dates;
 mod route_params;
 mod services;
 mod settings;
+mod timestamps;
 mod timezone;
 mod transactions;
 mod trezor;
@@ -112,7 +113,7 @@ use components::{
 use dioxus::logger::tracing;
 use dioxus::prelude::*;
 use i18n::Locale;
-use models::{AuthEntryBannerKind, AuthEntryDecision, AuthResponse, SessionDuration, UserTimezone};
+use models::{AuthEntryBannerKind, AuthEntryDecision, AuthResponse, SessionDuration};
 use settings::{
     SettingsState, default_currency, default_date_time_format, default_number_format,
     defaults_for_locale,
@@ -209,7 +210,7 @@ pub enum AuthStatus {
     /// Session restoration has not completed yet.
     Unknown,
     /// User is authenticated.
-    Authenticated(AuthResponse),
+    Authenticated(Box<AuthResponse>),
     /// User is not authenticated.
     Unauthenticated,
 }
@@ -415,6 +416,39 @@ mod route_tests {
     }
 }
 
+#[cfg(feature = "server")]
+fn initialize_server_prices() {
+    let conn = db::initialize_prices_db().unwrap_or_else(|err| {
+        tracing::error!(
+            sqlite_code = err.sqlite_failure().map(|failure| failure.extended_code),
+            "failed to initialize prices database"
+        );
+        std::process::exit(1);
+    });
+    match db::prices_db::shared_history::public_retry_at(&conn) {
+        Ok(timestamp) if timestamp > jiff::Timestamp::now().as_second() => {
+            if let Ok(retry_at) = jiff::Timestamp::from_second(timestamp) {
+                tracing::info!(
+                    provider = "coingecko",
+                    retry_at_utc = %retry_at.strftime("%F %T UTC"),
+                    "restored keyless provider cooldown"
+                );
+            } else {
+                tracing::warn!(
+                    provider = "coingecko",
+                    "stored provider cooldown deadline is out of range"
+                );
+            }
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!(
+            provider = "coingecko",
+            sqlite_code = error.sqlite_error().map(|code| code.extended_code),
+            "could not read provider cooldown at startup"
+        ),
+    }
+}
+
 fn main() {
     #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
     match user_db_cli::maybe_run_from_args() {
@@ -503,13 +537,7 @@ fn main() {
         }
 
         #[cfg(feature = "server")]
-        if let Err(err) = db::initialize_prices_db() {
-            tracing::error!(
-                sqlite_code = err.sqlite_failure().map(|failure| failure.extended_code),
-                "failed to initialize prices database"
-            );
-            std::process::exit(1);
-        }
+        initialize_server_prices();
 
         #[cfg(feature = "server")]
         if let Err(err) = crate::asset_capabilities::load_registry() {
@@ -561,13 +589,7 @@ fn main() {
             std::process::exit(1);
         }
 
-        if let Err(err) = db::initialize_prices_db() {
-            tracing::error!(
-                sqlite_code = err.sqlite_failure().map(|failure| failure.extended_code),
-                "failed to initialize prices database"
-            );
-            std::process::exit(1);
-        }
+        initialize_server_prices();
 
         instance_notice::load_from_env();
 
@@ -696,6 +718,7 @@ fn main() {
             }
             (http.unwrap_or(Ok(())), drained)
         });
+        services::interactive_lookups::flush_summary();
         let mut drained = drained;
         if drained {
             if let Err(err) = tasks::join_task_manager_thread() {
@@ -756,7 +779,7 @@ fn App() -> Element {
     let mut date_time_format = use_signal(|| default_date_time_format(Locale::default()));
     let mut number_format = use_signal(|| default_number_format(Locale::default()));
     let mut currency = use_signal(|| default_currency(Locale::default()));
-    let mut timezone = use_signal(|| UserTimezone::from(chrono_tz::Tz::UTC));
+    let mut timezone = use_signal(|| crate::models::UserTimezone::UTC);
     let session_duration = use_signal(SessionDuration::default);
     let mempool_base_url = use_signal(|| None);
     let etherscan_base_url = use_signal(|| None);
@@ -776,7 +799,7 @@ fn App() -> Element {
         if let Some(detected) = detected_timezone()
             && !logged_in_once()
         {
-            timezone.set(UserTimezone::from(detected));
+            timezone.set(detected);
         }
     });
 
@@ -871,11 +894,13 @@ fn App() -> Element {
 
                 let defaults = defaults_for_locale(
                     Locale::default(),
-                    detected_timezone.peek().unwrap_or(chrono_tz::Tz::UTC),
+                    detected_timezone
+                        .peek()
+                        .unwrap_or(crate::models::UserTimezone::UTC),
                 );
                 settings_state.apply_user_settings_with_defaults(&auth.settings, &defaults);
 
-                auth_state.set(AuthStatus::Authenticated(auth.clone()));
+                auth_state.set(AuthStatus::Authenticated(Box::new(auth.clone())));
                 banner_state.set(None);
             }
             Some(Err(err)) => {

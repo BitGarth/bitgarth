@@ -1,15 +1,15 @@
-use chrono::{Duration, NaiveDate};
+use jiff::{ToSpan, civil::Date};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DateSpan {
-    pub(crate) start: NaiveDate,
-    pub(crate) end: NaiveDate,
+    pub(crate) start: Date,
+    pub(crate) end: Date,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ProviderRange {
-    pub(crate) start: NaiveDate,
-    pub(crate) end: NaiveDate,
+    pub(crate) start: Date,
+    pub(crate) end: Date,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,31 +24,31 @@ pub(crate) struct FairPriceHistorySpanWork {
     pub(crate) span: DateSpan,
 }
 
-pub(crate) fn requested_start_date(first_owned: NaiveDate, today: NaiveDate) -> NaiveDate {
-    let ten_year_cap = today - Duration::days((365 * 10) - 1);
+pub(crate) fn requested_start_date(first_owned: Date, today: Date) -> Date {
+    let ten_year_cap = today - ((365 * 10) - 1).days();
     first_owned.max(ten_year_cap)
 }
 
 pub(crate) fn requested_start_date_for_horizon(
-    first_owned: NaiveDate,
-    today: NaiveDate,
+    first_owned: Date,
+    today: Date,
     horizon: PriceHistoryHorizon,
-) -> NaiveDate {
+) -> Date {
     match horizon {
         PriceHistoryHorizon::PublicKeyless => {
-            let public_cap = today - Duration::days(364);
+            let public_cap = today - 364.days();
             first_owned.max(public_cap)
         }
         PriceHistoryHorizon::Pro => requested_start_date(first_owned, today),
     }
 }
 
-pub(crate) fn missing_daily_spans(requested: DateSpan, existing: &[NaiveDate]) -> Vec<DateSpan> {
+pub(crate) fn missing_daily_spans(requested: DateSpan, existing: &[Date]) -> Vec<DateSpan> {
     if requested.start > requested.end {
         return Vec::new();
     }
 
-    let existing: std::collections::HashSet<NaiveDate> = existing.iter().copied().collect();
+    let existing: std::collections::HashSet<Date> = existing.iter().copied().collect();
     let mut spans = Vec::new();
     let mut cursor = requested.start;
     let mut span_start = None;
@@ -58,13 +58,13 @@ pub(crate) fn missing_daily_spans(requested: DateSpan, existing: &[NaiveDate]) -
             if let Some(start) = span_start.take() {
                 spans.push(DateSpan {
                     start,
-                    end: cursor - Duration::days(1),
+                    end: cursor - 1.days(),
                 });
             }
         } else if span_start.is_none() {
             span_start = Some(cursor);
         }
-        cursor += Duration::days(1);
+        cursor += 1.days();
     }
 
     if let Some(start) = span_start {
@@ -79,7 +79,7 @@ pub(crate) fn missing_daily_spans(requested: DateSpan, existing: &[NaiveDate]) -
 
 pub(crate) fn missing_daily_spans_newest_first(
     requested: DateSpan,
-    existing: &[NaiveDate],
+    existing: &[Date],
 ) -> Vec<DateSpan> {
     let mut spans = missing_daily_spans(requested, existing);
     spans.reverse();
@@ -110,7 +110,7 @@ pub(crate) fn fair_missing_span_work(
     work
 }
 
-pub(crate) fn backward_provider_ranges(start: NaiveDate, end: NaiveDate) -> Vec<ProviderRange> {
+pub(crate) fn backward_provider_ranges(start: Date, end: Date) -> Vec<ProviderRange> {
     if start > end {
         return Vec::new();
     }
@@ -118,7 +118,7 @@ pub(crate) fn backward_provider_ranges(start: NaiveDate, end: NaiveDate) -> Vec<
     let mut ranges = Vec::new();
     let mut cursor_end = end;
     loop {
-        let cursor_start = (cursor_end - Duration::days(364)).max(start);
+        let cursor_start = (cursor_end - 364.days()).max(start);
         ranges.push(ProviderRange {
             start: cursor_start,
             end: cursor_end,
@@ -126,7 +126,7 @@ pub(crate) fn backward_provider_ranges(start: NaiveDate, end: NaiveDate) -> Vec<
         if cursor_start == start {
             break;
         }
-        cursor_end = cursor_start - Duration::days(1);
+        cursor_end = cursor_start - 1.days();
     }
     ranges
 }
@@ -135,8 +135,8 @@ pub(crate) fn backward_provider_ranges(start: NaiveDate, end: NaiveDate) -> Vec<
 mod tests {
     use super::*;
 
-    fn d(value: &str) -> NaiveDate {
-        NaiveDate::parse_from_str(value, "%Y-%m-%d").expect("test date")
+    fn d(value: &str) -> Date {
+        Date::strptime("%Y-%m-%d", value).expect("test date")
     }
 
     #[test]
@@ -209,10 +209,10 @@ mod tests {
         assert!(
             ranges
                 .windows(2)
-                .all(|pair| pair[0].start == pair[1].end + Duration::days(1))
+                .all(|pair| pair[0].start == pair[1].end + 1.days())
         );
         assert!(ranges.iter().all(|range| {
-            let days = (range.end - range.start).num_days() + 1;
+            let days = (range.end - range.start).get_days() + 1;
             (1..=365).contains(&days)
         }));
     }

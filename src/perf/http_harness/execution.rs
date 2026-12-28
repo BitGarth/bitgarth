@@ -27,7 +27,7 @@ use crate::db::{
 use crate::models::UserId;
 use crate::transactions::{ChainTipHeight, TrackedAddress};
 use crate::wallets::{DigitalAssetAccountId, Network, SyncedAssetId};
-use chrono::Duration as ChronoDuration;
+use jiff::SignedDuration;
 use serde_json::json;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -186,7 +186,7 @@ fn run_app_db_write_workload() -> Result<Vec<String>, PerfError> {
             ChainTipHeight::try_new(1_000_000_i64 + i64::from(iteration)).map_err(|err| {
                 PerfError::io(format!("failed to build app-db chain tip height: {err}"))
             })?;
-        let updated_at = base_time + ChronoDuration::seconds(i64::from(iteration));
+        let updated_at = base_time + SignedDuration::from_secs(i64::from(iteration));
         upsert_chain_tip_state(SyncedAssetId::Bitcoin, Network::Mainnet, height, updated_at)
             .map_err(|err| {
                 PerfError::io(format!(
@@ -496,7 +496,7 @@ fn run_sync_ledger_rebuild_workload(
         })
         .transpose()?;
     for iteration in 0..workload_profile.rebuild_iterations {
-        let observed_at = base_time + ChronoDuration::minutes(10_000 + i64::from(iteration));
+        let observed_at = base_time + SignedDuration::from_mins(10_000 + i64::from(iteration));
         match workload_kind {
             PerfSyncWorkloadKind::AccountModel => {
                 let records = account_records.as_ref().ok_or_else(|| {

@@ -1,6 +1,6 @@
 mod http_harness;
 
-use chrono::{SecondsFormat, Utc};
+use jiff::Timestamp;
 use serde::Serialize;
 use std::ffi::OsString;
 use std::fmt;
@@ -397,16 +397,13 @@ fn default_run_request() -> PerfRunRequest {
 }
 
 fn current_timestamp_utc() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
+    Timestamp::now().strftime("%FT%TZ").to_string()
 }
 
 fn normalize_timestamp_utc(value: &str) -> Result<String, PerfError> {
-    chrono::DateTime::parse_from_rfc3339(value)
-        .map(|parsed| {
-            parsed
-                .with_timezone(&Utc)
-                .to_rfc3339_opts(SecondsFormat::Secs, true)
-        })
+    value
+        .parse::<jiff::Timestamp>()
+        .map(|parsed| parsed.strftime("%FT%TZ").to_string())
         .map_err(|err| PerfError::usage(format!("invalid value for --timestamp: {err}")))
 }
 

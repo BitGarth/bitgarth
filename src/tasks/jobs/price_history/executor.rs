@@ -1,6 +1,6 @@
 use super::PriceHistoryReconciliationParams;
 use crate::models::{CurrencyCode, UserId};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::time::Duration;
 
 const HISTORICAL_BACKFILL_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -64,7 +64,7 @@ impl PriceHistoryReconciliationRuntime for RealPriceHistoryReconciliationRuntime
     }
 
     fn load_historical_backfill_enabled(&mut self, user_id: UserId) -> Result<bool, String> {
-        crate::payments::entitlements::load_feature_entitlements(user_id, chrono::Utc::now())
+        crate::payments::entitlements::load_feature_entitlements(user_id, jiff::Timestamp::now())
             .map(|entitlements| entitlements.historical_backfill_enabled)
             .map_err(|err| format!("load feature entitlements failed: {err}"))
     }
@@ -158,10 +158,11 @@ fn run_backfill_for_work(
     let coingecko = crate::integrations::coingecko::client::CoingeckoClient::from_credential_mode(
         client,
         credential_mode,
+        crate::integrations::coingecko::pacing::KeylessAccess::UserHistory(user_id),
     )
     .map_err(|err| format!("build CoinGecko client failed: {err}"))?;
-    let now = chrono::Utc::now();
-    let today = now.date_naive();
+    let now = jiff::Timestamp::now();
+    let today = crate::timestamps::utc_date(now);
     let mut deps = RealPriceHistoryBackfillDeps {
         user_id,
         conn: &prices_conn,
@@ -176,9 +177,9 @@ fn run_backfill_for_work_with_deps<D: PriceHistoryBackfillDeps>(
     deps: &mut D,
     currency: CurrencyCode,
     work: &[super::work_selection::PriceHistoryAssetWork],
-    today: chrono::NaiveDate,
+    today: jiff::civil::Date,
     horizon: super::planner::PriceHistoryHorizon,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), String> {
     let freshness_plan =
         load_freshness_span_work_plan_with_deps(deps, currency, work, today, horizon, now)?;
@@ -235,11 +236,11 @@ trait PriceHistoryBackfillDeps {
     fn license_scope(&self) -> &str;
     /// The lane that serializes keyless requests with the shared history job.
     fn history_lane(&self) -> Option<&'static std::sync::Mutex<()>>;
-    fn retrieved_at(&self) -> DateTime<Utc>;
+    fn retrieved_at(&self) -> Timestamp;
     fn load_daily_price_dates(
         &mut self,
         query: &crate::db::DailyPriceDateQuery,
-    ) -> Result<Vec<chrono::NaiveDate>, String>;
+    ) -> Result<Vec<jiff::civil::Date>, String>;
     fn latest_historical_price_attempt(
         &mut self,
         query: &crate::db::HistoricalPriceAttemptQuery,
@@ -282,14 +283,14 @@ impl PriceHistoryBackfillDeps for RealPriceHistoryBackfillDeps<'_> {
         (self.license_scope() == PUBLIC_KEYLESS_LICENSE_SCOPE).then_some(self.keyless_lane)
     }
 
-    fn retrieved_at(&self) -> DateTime<Utc> {
-        Utc::now()
+    fn retrieved_at(&self) -> Timestamp {
+        Timestamp::now()
     }
 
     fn load_daily_price_dates(
         &mut self,
         query: &crate::db::DailyPriceDateQuery,
-    ) -> Result<Vec<chrono::NaiveDate>, String> {
+    ) -> Result<Vec<jiff::civil::Date>, String> {
         use crate::db::prices_db::shared_history::{SharedPricePair, covered_dates};
         covered_dates(
             self.conn,
@@ -328,21 +329,10 @@ impl PriceHistoryBackfillDeps for RealPriceHistoryBackfillDeps<'_> {
         to_unix_seconds: i64,
     ) -> Result<Vec<crate::integrations::coingecko::CoinGeckoDailyPrice>, PriceHistoryFetchError>
     {
-        use crate::db::prices_db::shared_history::{public_retry_at, set_public_retry_at};
-        let failed = |_: rusqlite::Error| PriceHistoryFetchError::Failed;
         if !crate::db::get_price_fetching_enabled(self.user_id)
             .map_err(|_| PriceHistoryFetchError::Failed)?
         {
-            return Err(PriceHistoryFetchError::Failed);
-        }
-        let keyless = self.license_scope() == PUBLIC_KEYLESS_LICENSE_SCOPE;
-        if keyless {
-            let retry_at = public_retry_at(self.conn).map_err(failed)?;
-            if retry_at > Utc::now().timestamp() {
-                return Err(PriceHistoryFetchError::RateLimited {
-                    retry_at: Some(retry_at),
-                });
-            }
+            return Err(PriceHistoryFetchError::Disabled);
         }
         self.coingecko
             .market_chart_range(
@@ -351,17 +341,8 @@ impl PriceHistoryBackfillDeps for RealPriceHistoryBackfillDeps<'_> {
                 from_unix_seconds,
                 to_unix_seconds,
             )
-            .map_err(|err| {
-                let now = Utc::now();
-                if keyless
-                    && let Some(retry) = err.history_retry_at(now)
-                    && let Err(db_error) = set_public_retry_at(self.conn, retry)
-                {
-                    return failed(db_error);
-                }
-                classify_coingecko_error(err, now)
-            })?
-            .into_daily_prices_at(Utc::now().date_naive())
+            .map_err(|err| classify_coingecko_error(err, Timestamp::now()))?
+            .into_daily_prices_at(crate::timestamps::utc_date(Timestamp::now()))
             .map_err(|_| PriceHistoryFetchError::Failed)
     }
 
@@ -423,7 +404,7 @@ impl FreshnessPriority {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PriceHistoryAttemptEvidence {
     pub(crate) status: crate::db::HistoricalPriceAttemptStatus,
-    pub(crate) attempted_at: DateTime<Utc>,
+    pub(crate) attempted_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -463,9 +444,9 @@ impl FreshnessWorkClassification {
         u8,
         String,
         String,
-        chrono::NaiveDate,
-        Option<chrono::NaiveDate>,
-        Option<chrono::NaiveDate>,
+        jiff::civil::Date,
+        Option<jiff::civil::Date>,
+        Option<jiff::civil::Date>,
     ) {
         (
             self.priority.sort_rank(),
@@ -479,25 +460,26 @@ impl FreshnessWorkClassification {
 }
 
 pub(crate) fn freshness_window(
-    today: chrono::NaiveDate,
-    lower_bound: chrono::NaiveDate,
+    today: jiff::civil::Date,
+    lower_bound: jiff::civil::Date,
 ) -> super::planner::DateSpan {
     super::planner::DateSpan {
-        start: lower_bound.max(today - chrono::Duration::days(FRESHNESS_WINDOW_DAYS - 1)),
+        start: lower_bound
+            .max(today - jiff::SignedDuration::from_hours(24 * (FRESHNESS_WINDOW_DAYS - 1))),
         end: today,
     }
 }
 
 pub(crate) fn freshness_missing_span(
     window: super::planner::DateSpan,
-    existing: &[chrono::NaiveDate],
+    existing: &[jiff::civil::Date],
 ) -> Option<super::planner::DateSpan> {
     missing_daily_spans_newest_first(window, existing).next()
 }
 
 pub(crate) fn classify_freshness_candidate(
     candidate: FreshnessAssetCandidate,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> FreshnessWorkClassification {
     let (priority, include_missing_span) = match candidate.latest_attempt {
         None => (FreshnessPriority::NoRecentAttempt, true),
@@ -513,7 +495,7 @@ pub(crate) fn classify_freshness_candidate(
 
 fn classify_freshness_attempt(
     latest_attempt: PriceHistoryAttemptEvidence,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> (FreshnessPriority, bool) {
     match latest_attempt.status {
         crate::db::HistoricalPriceAttemptStatus::SuccessWithPrices => {
@@ -544,13 +526,13 @@ fn classify_freshness_attempt(
     }
 }
 
-fn attempt_age_secs(now: DateTime<Utc>, attempted_at: DateTime<Utc>) -> i64 {
-    now.signed_duration_since(attempted_at).num_seconds()
+fn attempt_age_secs(now: Timestamp, attempted_at: Timestamp) -> i64 {
+    now.duration_since(attempted_at).as_secs()
 }
 
-fn cooldown_min_attempted_at(now: DateTime<Utc>) -> DateTime<Utc> {
+fn cooldown_min_attempted_at(now: Timestamp) -> Timestamp {
     let cooldown_secs = SUCCESS_EMPTY_COOLDOWN_SECS.max(RATE_LIMIT_EVIDENCE_COOLDOWN_SECS);
-    now - chrono::Duration::seconds(cooldown_secs)
+    now - jiff::SignedDuration::from_secs(cooldown_secs)
 }
 
 fn attempt_evidence(
@@ -565,7 +547,7 @@ fn attempt_evidence(
 fn select_freshness_attempt_evidence(
     covering_attempt: Option<crate::db::HistoricalPriceAttemptRecord>,
     cooldown_attempt: Option<crate::db::HistoricalPriceAttemptRecord>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Option<PriceHistoryAttemptEvidence> {
     if let Some(attempt) = covering_attempt.as_ref() {
         let evidence = PriceHistoryAttemptEvidence {
@@ -596,9 +578,9 @@ fn load_freshness_span_work_with_deps<D: PriceHistoryBackfillDeps>(
     deps: &mut D,
     currency: CurrencyCode,
     work: &[super::work_selection::PriceHistoryAssetWork],
-    today: chrono::NaiveDate,
+    today: jiff::civil::Date,
     horizon: super::planner::PriceHistoryHorizon,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<Vec<PriceHistoryAssetSpanWork>, String> {
     load_freshness_span_work_plan_with_deps(deps, currency, work, today, horizon, now)
         .map(|plan| plan.work)
@@ -608,9 +590,9 @@ fn load_freshness_span_work_plan_with_deps<D: PriceHistoryBackfillDeps>(
     deps: &mut D,
     currency: CurrencyCode,
     work: &[super::work_selection::PriceHistoryAssetWork],
-    today: chrono::NaiveDate,
+    today: jiff::civil::Date,
     horizon: super::planner::PriceHistoryHorizon,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<FreshnessSpanWorkPlan, String> {
     let mut classifications = Vec::new();
 
@@ -695,7 +677,7 @@ fn load_fair_span_work_with_deps<D: PriceHistoryBackfillDeps>(
     deps: &mut D,
     currency: CurrencyCode,
     work: &[super::work_selection::PriceHistoryAssetWork],
-    today: chrono::NaiveDate,
+    today: jiff::civil::Date,
     horizon: super::planner::PriceHistoryHorizon,
 ) -> Result<Vec<PriceHistoryAssetSpanWork>, String> {
     let mut per_asset_spans = Vec::new();
@@ -748,8 +730,8 @@ fn daily_price_date_query(
     license_scope: &str,
     currency: CurrencyCode,
     item: &super::work_selection::PriceHistoryAssetWork,
-    start: chrono::NaiveDate,
-    end: chrono::NaiveDate,
+    start: jiff::civil::Date,
+    end: jiff::civil::Date,
 ) -> crate::db::DailyPriceDateQuery {
     crate::db::DailyPriceDateQuery {
         asset_id: item.asset_id.clone(),
@@ -838,8 +820,20 @@ fn fetch_and_store_span_with_retries<D: PriceHistoryBackfillDeps>(
                     deferred: Vec::new(),
                 });
             }
+            Err(PriceHistoryFetchError::Disabled) => {
+                return Ok(FairSpanExecutionOutcome {
+                    control: BackfillControl::StopRun,
+                    deferred: Vec::new(),
+                });
+            }
+            Err(PriceHistoryFetchError::Paced { retry_at }) => {
+                let wait = retry_at
+                    .saturating_sub(deps.retrieved_at().as_second())
+                    .max(0);
+                deps.sleep_after_rate_limit(Duration::from_secs(wait as u64));
+            }
             Err(PriceHistoryFetchError::RateLimited { retry_at }) => {
-                let now = deps.retrieved_at().timestamp();
+                let now = deps.retrieved_at().as_second();
                 let wait_secs = retry_at.unwrap_or(now).saturating_sub(now);
                 let provider_delay = Duration::from_secs(u64::try_from(wait_secs).unwrap_or(0));
                 let max_delay = retry_delays.as_slice().last().copied().unwrap_or_default();
@@ -922,8 +916,17 @@ fn missing_spans_after_exact_recheck<D: PriceHistoryBackfillDeps>(
 
 fn classify_coingecko_error(
     err: crate::integrations::coingecko::client::CoingeckoError,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> PriceHistoryFetchError {
+    if matches!(
+        err,
+        crate::integrations::coingecko::client::CoingeckoError::AccessRevoked
+    ) {
+        return PriceHistoryFetchError::Disabled;
+    }
+    if let crate::integrations::coingecko::client::CoingeckoError::Paced { retry_at } = err {
+        return PriceHistoryFetchError::Paced { retry_at };
+    }
     let retry_at = err.explicit_history_retry_at(now);
     if err.is_history_limit() {
         PriceHistoryFetchError::HistoryLimit
@@ -953,7 +956,7 @@ pub(super) fn is_coingecko_not_found(
 
 fn missing_daily_spans_newest_first(
     requested: super::planner::DateSpan,
-    existing: &[chrono::NaiveDate],
+    existing: &[jiff::civil::Date],
 ) -> impl Iterator<Item = super::planner::DateSpan> {
     let missing = super::planner::missing_daily_spans(requested, existing);
     missing.into_iter().rev()
@@ -961,6 +964,8 @@ fn missing_daily_spans_newest_first(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PriceHistoryFetchError {
+    Disabled,
+    Paced { retry_at: i64 },
     HistoryLimit,
     RateLimited { retry_at: Option<i64> },
     NotFound,
@@ -972,8 +977,8 @@ fn historical_attempt_upsert(
     span: super::planner::DateSpan,
     status: crate::db::HistoricalPriceAttemptStatus,
     rows_returned: usize,
-    attempted_at: DateTime<Utc>,
-    next_retry_after: Option<DateTime<Utc>>,
+    attempted_at: Timestamp,
+    next_retry_after: Option<Timestamp>,
     error_code: Option<&str>,
 ) -> crate::db::HistoricalPriceAttemptUpsert {
     crate::db::HistoricalPriceAttemptUpsert {
@@ -989,10 +994,11 @@ fn historical_attempt_upsert(
     }
 }
 
-fn unix_day_start(date: chrono::NaiveDate) -> Result<i64, String> {
-    date.and_hms_opt(0, 0, 0)
-        .map(|dt| dt.and_utc().timestamp())
-        .ok_or_else(|| format!("invalid UTC date: {date}"))
+fn unix_day_start(date: jiff::civil::Date) -> Result<i64, String> {
+    jiff::tz::Offset::UTC
+        .to_timestamp(date.at(0, 0, 0, 0))
+        .map(|ts| ts.as_second())
+        .map_err(|_| format!("invalid UTC date: {date}"))
 }
 
 fn fetch_and_store_span<D: PriceHistoryBackfillDeps>(
@@ -1002,7 +1008,7 @@ fn fetch_and_store_span<D: PriceHistoryBackfillDeps>(
     span: super::planner::DateSpan,
 ) -> Result<(), PriceHistoryFetchError> {
     let from = unix_day_start(span.start).map_err(|_| PriceHistoryFetchError::Failed)?;
-    let to = unix_day_start(span.end + chrono::Duration::days(1))
+    let to = unix_day_start(span.end + jiff::SignedDuration::from_hours(24))
         .map_err(|_| PriceHistoryFetchError::Failed)?;
     let quote_currency = currency.code().to_ascii_lowercase();
     let retrieved_at = deps.retrieved_at();
@@ -1045,26 +1051,24 @@ mod tests {
     use crate::tasks::jobs::price_history::PriceHistoryReconciliationReason;
     use crate::tasks::jobs::price_history::planner::DateSpan;
     use crate::tasks::jobs::price_history::work_selection::PriceHistoryAssetWork;
-    use chrono::{DateTime, NaiveDateTime, Utc};
+    use jiff::Timestamp;
     use rust_decimal::Decimal;
     use std::collections::{HashMap, VecDeque};
     use std::time::Duration;
 
-    fn d(value: &str) -> chrono::NaiveDate {
-        chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").expect("test date")
+    fn d(value: &str) -> jiff::civil::Date {
+        jiff::civil::Date::strptime("%Y-%m-%d", value).expect("test date")
     }
 
-    fn dt(value: &str) -> DateTime<Utc> {
-        NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%SZ")
-            .map(|dt| dt.and_utc())
-            .expect("test datetime")
+    fn dt(value: &str) -> Timestamp {
+        value.parse::<Timestamp>().expect("test datetime")
     }
 
     fn usd() -> CurrencyCode {
         CurrencyCode::from_code("USD").expect("USD should parse")
     }
 
-    fn work(first_owned_date: chrono::NaiveDate) -> PriceHistoryAssetWork {
+    fn work(first_owned_date: jiff::civil::Date) -> PriceHistoryAssetWork {
         PriceHistoryAssetWork {
             asset_id: "bitcoin".to_string(),
             provider_asset_id: "bitcoin".to_string(),
@@ -1072,7 +1076,7 @@ mod tests {
         }
     }
 
-    fn asset_work(asset_id: &str, first_owned_date: chrono::NaiveDate) -> PriceHistoryAssetWork {
+    fn asset_work(asset_id: &str, first_owned_date: jiff::civil::Date) -> PriceHistoryAssetWork {
         PriceHistoryAssetWork {
             asset_id: asset_id.to_string(),
             provider_asset_id: asset_id.to_string(),
@@ -1083,7 +1087,7 @@ mod tests {
     fn asset_work_with_provider(
         asset_id: &str,
         provider_asset_id: &str,
-        first_owned_date: chrono::NaiveDate,
+        first_owned_date: jiff::civil::Date,
     ) -> PriceHistoryAssetWork {
         PriceHistoryAssetWork {
             asset_id: asset_id.to_string(),
@@ -1095,7 +1099,7 @@ mod tests {
     fn run_fair_test_backfill(
         deps: &mut FakeBackfillDeps,
         work_items: &[PriceHistoryAssetWork],
-        today: chrono::NaiveDate,
+        today: jiff::civil::Date,
     ) -> Result<(), String> {
         let fair_work = load_fair_span_work_with_deps(
             deps,
@@ -1111,7 +1115,9 @@ mod tests {
     fn daily_price(date: &str, price: &str) -> CoinGeckoDailyPrice {
         let date_utc = d(date);
         CoinGeckoDailyPrice {
-            price_time: date_utc.and_hms_opt(12, 0, 0).expect("test time").and_utc(),
+            price_time: jiff::tz::Offset::UTC
+                .to_timestamp(date_utc.at(12, 0, 0, 0))
+                .unwrap(),
             date_utc,
             price: MarketPrice(Decimal::from_str_exact(price).expect("test price")),
         }
@@ -1119,10 +1125,10 @@ mod tests {
 
     fn attempt_record(
         asset_id: &str,
-        from_date: chrono::NaiveDate,
-        to_date: chrono::NaiveDate,
+        from_date: jiff::civil::Date,
+        to_date: jiff::civil::Date,
         status: crate::db::HistoricalPriceAttemptStatus,
-        attempted_at: DateTime<Utc>,
+        attempted_at: Timestamp,
     ) -> crate::db::HistoricalPriceAttemptRecord {
         crate::db::HistoricalPriceAttemptRecord {
             id: format!("{asset_id}-{from_date}-{to_date}"),
@@ -1138,13 +1144,13 @@ mod tests {
         }
     }
 
-    type AttemptLookupKey = (String, String, chrono::NaiveDate, chrono::NaiveDate);
+    type AttemptLookupKey = (String, String, jiff::civil::Date, jiff::civil::Date);
 
     fn attempt_lookup_key(
         asset_id: &str,
         provider: &str,
-        from_date: chrono::NaiveDate,
-        to_date: chrono::NaiveDate,
+        from_date: jiff::civil::Date,
+        to_date: jiff::civil::Date,
     ) -> AttemptLookupKey {
         (
             asset_id.to_string(),
@@ -1156,8 +1162,8 @@ mod tests {
 
     fn expected_attempt_upsert(
         asset_id: &str,
-        from_date: chrono::NaiveDate,
-        to_date: chrono::NaiveDate,
+        from_date: jiff::civil::Date,
+        to_date: jiff::civil::Date,
         status: crate::db::HistoricalPriceAttemptStatus,
         rows_returned: u32,
         error_code: Option<&str>,
@@ -1177,13 +1183,13 @@ mod tests {
 
     struct FakeBackfillDeps {
         license_scope: &'static str,
-        retrieved_at: DateTime<Utc>,
-        load_results: VecDeque<Vec<chrono::NaiveDate>>,
+        retrieved_at: Timestamp,
+        load_results: VecDeque<Vec<jiff::civil::Date>>,
         attempt_results: HashMap<AttemptLookupKey, crate::db::HistoricalPriceAttemptRecord>,
         fetch_results: VecDeque<Result<Vec<CoinGeckoDailyPrice>, PriceHistoryFetchError>>,
-        loads: Vec<(chrono::NaiveDate, chrono::NaiveDate)>,
+        loads: Vec<(jiff::civil::Date, jiff::civil::Date)>,
         attempt_lookups: Vec<AttemptLookupKey>,
-        cooldown_attempt_lookups: Vec<(String, String, DateTime<Utc>)>,
+        cooldown_attempt_lookups: Vec<(String, String, Timestamp)>,
         fetches: Vec<(String, String, i64, i64)>,
         upserts: Vec<Vec<DailyPricePointUpsert>>,
         attempt_upserts: Vec<crate::db::HistoricalPriceAttemptUpsert>,
@@ -1243,14 +1249,14 @@ mod tests {
             None
         }
 
-        fn retrieved_at(&self) -> DateTime<Utc> {
+        fn retrieved_at(&self) -> Timestamp {
             self.retrieved_at
         }
 
         fn load_daily_price_dates(
             &mut self,
             query: &crate::db::DailyPriceDateQuery,
-        ) -> Result<Vec<chrono::NaiveDate>, String> {
+        ) -> Result<Vec<jiff::civil::Date>, String> {
             self.loads.push((query.start, query.end));
             Ok(self.load_results.pop_front().unwrap_or_default())
         }
@@ -1354,14 +1360,14 @@ mod tests {
             (self.license_scope == PUBLIC_KEYLESS_LICENSE_SCOPE).then_some(self.lane)
         }
 
-        fn retrieved_at(&self) -> DateTime<Utc> {
+        fn retrieved_at(&self) -> Timestamp {
             dt("2026-01-10T00:00:00Z")
         }
 
         fn load_daily_price_dates(
             &mut self,
             _query: &crate::db::DailyPriceDateQuery,
-        ) -> Result<Vec<chrono::NaiveDate>, String> {
+        ) -> Result<Vec<jiff::civil::Date>, String> {
             Ok(Vec::new())
         }
 
@@ -1498,9 +1504,12 @@ mod tests {
             TracedBlockingClient::builder(IntegrationLabel::new("login-overlap-test"), user_id)
                 .build()
                 .unwrap();
-        let api =
-            CoingeckoClient::from_credential_mode(client, CoinGeckoCredentialMode::PublicKeyless)
-                .unwrap();
+        let api = CoingeckoClient::from_credential_mode(
+            client,
+            CoinGeckoCredentialMode::PublicKeyless,
+            crate::integrations::coingecko::pacing::KeylessAccess::UserHistory(user_id),
+        )
+        .unwrap();
         let mut login = RealPriceHistoryBackfillDeps {
             user_id,
             conn: &conn,
@@ -2775,6 +2784,24 @@ mod tests {
                 0,
                 Some("rate_limited"),
             )]
+        );
+    }
+
+    #[test]
+    fn local_pacing_rechecks_the_span_without_recording_a_rate_limit() {
+        let mut deps = FakeBackfillDeps::default();
+        deps.fetch_results
+            .push_back(Err(PriceHistoryFetchError::Paced {
+                retry_at: deps.retrieved_at.as_second() + 12,
+            }));
+        let day = d("2026-01-01");
+        run_fair_test_backfill(&mut deps, &[work(day)], day).unwrap();
+        assert_eq!(deps.sleeps, vec![Duration::from_secs(12)]);
+        assert_eq!(deps.fetches.len(), 2);
+        assert!(
+            deps.attempt_upserts
+                .iter()
+                .all(|row| row.status != crate::db::HistoricalPriceAttemptStatus::RateLimited)
         );
     }
 

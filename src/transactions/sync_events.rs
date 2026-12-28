@@ -9,7 +9,7 @@
 use super::sync_state::*;
 use super::types::*;
 use crate::wallets::DigitalAssetAccountId;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,7 +38,7 @@ pub(crate) struct RateLimitedIntegration {
 pub(crate) struct TransactionSyncEvent {
     pub event_type: TransactionSyncEventType,
     pub run_id: Option<TransactionSyncRunId>,
-    pub occurred_at: DateTime<Utc>,
+    pub occurred_at: Timestamp,
     pub snapshot: Option<AggregateSyncSnapshot>,
     pub new_tx_count: Option<TransactionCount>,
     pub updated_tx_count: Option<TransactionCount>,
@@ -57,7 +57,7 @@ pub(crate) struct TransactionSyncEvent {
     pub integration_id: Option<SyncIntegrationId>,
     /// Set on AccountIntegrationSyncFailed when the integration is rate-limited and a
     /// retry-after time is known. Live-SSE-only; not persisted in the database.
-    pub retry_after: Option<DateTime<Utc>>,
+    pub retry_after: Option<Timestamp>,
 }
 
 impl TransactionSyncEvent {
@@ -93,10 +93,7 @@ impl TransactionSyncEvent {
             all(test, not(bitgarth_db_unit_only))
         )
     ))]
-    pub(crate) fn sync_snapshot(
-        snapshot: AggregateSyncSnapshot,
-        occurred_at: DateTime<Utc>,
-    ) -> Self {
+    pub(crate) fn sync_snapshot(snapshot: AggregateSyncSnapshot, occurred_at: Timestamp) -> Self {
         Self {
             event_type: TransactionSyncEventType::Snapshot,
             run_id: None,
@@ -120,7 +117,7 @@ impl TransactionSyncEvent {
         }
     }
 
-    pub(crate) fn sync_started(run_id: TransactionSyncRunId, started_at: DateTime<Utc>) -> Self {
+    pub(crate) fn sync_started(run_id: TransactionSyncRunId, started_at: Timestamp) -> Self {
         Self {
             event_type: TransactionSyncEventType::Started,
             run_id: Some(run_id),
@@ -147,7 +144,7 @@ impl TransactionSyncEvent {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn sync_completed(
         run_id: TransactionSyncRunId,
-        completed_at: DateTime<Utc>,
+        completed_at: Timestamp,
         new_tx_count: TransactionCount,
         updated_tx_count: TransactionCount,
         addresses_synced: AddressCount,
@@ -184,7 +181,7 @@ impl TransactionSyncEvent {
 
     pub(crate) fn sync_failed(
         run_id: TransactionSyncRunId,
-        failed_at: DateTime<Utc>,
+        failed_at: Timestamp,
         error: SyncErrorMessage,
         addresses_failed: AddressCount,
     ) -> Self {
@@ -213,7 +210,7 @@ impl TransactionSyncEvent {
 
     pub(crate) fn account_sync_started_single_address(
         run_id: TransactionSyncRunId,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
         account_id: DigitalAssetAccountId,
         is_first_sync: bool,
         expected_tx_count: Option<TransactionCount>,
@@ -245,7 +242,7 @@ impl TransactionSyncEvent {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn account_sync_progress_single_address(
         run_id: TransactionSyncRunId,
-        progress_at: DateTime<Utc>,
+        progress_at: Timestamp,
         account_id: DigitalAssetAccountId,
         is_first_sync: bool,
         fetched_tx_count: TransactionCount,
@@ -277,7 +274,7 @@ impl TransactionSyncEvent {
 
     pub(crate) fn account_sync_started_hd_account(
         run_id: TransactionSyncRunId,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
         account_id: DigitalAssetAccountId,
         addresses_total: AddressCount,
     ) -> Self {
@@ -306,7 +303,7 @@ impl TransactionSyncEvent {
 
     pub(crate) fn account_sync_progress_hd_account(
         run_id: TransactionSyncRunId,
-        progress_at: DateTime<Utc>,
+        progress_at: Timestamp,
         account_id: DigitalAssetAccountId,
         addresses_synced: AddressCount,
         addresses_total: AddressCount,
@@ -336,7 +333,7 @@ impl TransactionSyncEvent {
 
     pub(crate) fn account_sync_completed(
         run_id: TransactionSyncRunId,
-        completed_at: DateTime<Utc>,
+        completed_at: Timestamp,
         account_id: DigitalAssetAccountId,
         new_tx_count: TransactionCount,
         updated_tx_count: TransactionCount,
@@ -366,7 +363,7 @@ impl TransactionSyncEvent {
 
     pub(crate) fn account_sync_failed(
         run_id: TransactionSyncRunId,
-        failed_at: DateTime<Utc>,
+        failed_at: Timestamp,
         account_id: DigitalAssetAccountId,
         error: SyncErrorMessage,
         rate_limited: Vec<RateLimitedIntegration>,
@@ -400,7 +397,7 @@ impl TransactionSyncEvent {
 
     pub(crate) fn account_integration_sync_started_single_address(
         run_id: TransactionSyncRunId,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
         account_id: DigitalAssetAccountId,
         integration_id: SyncIntegrationId,
         is_first_sync: bool,
@@ -433,7 +430,7 @@ impl TransactionSyncEvent {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn account_integration_sync_progress_single_address(
         run_id: TransactionSyncRunId,
-        progress_at: DateTime<Utc>,
+        progress_at: Timestamp,
         account_id: DigitalAssetAccountId,
         integration_id: SyncIntegrationId,
         is_first_sync: bool,
@@ -466,7 +463,7 @@ impl TransactionSyncEvent {
 
     pub(crate) fn account_integration_sync_started_hd_account(
         run_id: TransactionSyncRunId,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
         account_id: DigitalAssetAccountId,
         integration_id: SyncIntegrationId,
         addresses_total: AddressCount,
@@ -496,7 +493,7 @@ impl TransactionSyncEvent {
 
     pub(crate) fn account_integration_sync_progress_hd_account(
         run_id: TransactionSyncRunId,
-        progress_at: DateTime<Utc>,
+        progress_at: Timestamp,
         account_id: DigitalAssetAccountId,
         integration_id: SyncIntegrationId,
         addresses_synced: AddressCount,
@@ -527,7 +524,7 @@ impl TransactionSyncEvent {
 
     pub(crate) fn account_integration_sync_completed(
         run_id: TransactionSyncRunId,
-        completed_at: DateTime<Utc>,
+        completed_at: Timestamp,
         account_id: DigitalAssetAccountId,
         integration_id: SyncIntegrationId,
         new_tx_count: TransactionCount,
@@ -558,12 +555,12 @@ impl TransactionSyncEvent {
 
     pub(crate) fn account_integration_sync_failed(
         run_id: TransactionSyncRunId,
-        failed_at: DateTime<Utc>,
+        failed_at: Timestamp,
         account_id: DigitalAssetAccountId,
         integration_id: SyncIntegrationId,
         error: SyncErrorMessage,
         rate_limited: Vec<RateLimitedIntegration>,
-        retry_after: Option<DateTime<Utc>>,
+        retry_after: Option<Timestamp>,
     ) -> Self {
         Self {
             event_type: TransactionSyncEventType::AccountIntegrationSyncFailed,
@@ -602,7 +599,7 @@ mod tests {
         let account_id = DigitalAssetAccountId::new();
         let run_id = TransactionSyncRunId::new();
         let occurred_at = "2026-03-01T14:30:00Z"
-            .parse::<DateTime<Utc>>()
+            .parse::<Timestamp>()
             .expect("valid timestamp");
 
         let started = TransactionSyncEvent::account_sync_started_single_address(
@@ -648,7 +645,7 @@ mod tests {
         let account_id = DigitalAssetAccountId::new();
         let run_id = TransactionSyncRunId::new();
         let occurred_at = "2026-03-01T14:30:00Z"
-            .parse::<DateTime<Utc>>()
+            .parse::<Timestamp>()
             .expect("valid timestamp");
 
         let first_sync = TransactionSyncEvent::account_sync_started_single_address(
@@ -683,7 +680,7 @@ mod tests {
         let account_id = DigitalAssetAccountId::new();
         let run_id = TransactionSyncRunId::new();
         let occurred_at = "2026-03-01T14:30:00Z"
-            .parse::<DateTime<Utc>>()
+            .parse::<Timestamp>()
             .expect("valid timestamp");
         let event = TransactionSyncEvent::account_sync_progress_hd_account(
             run_id,
@@ -705,7 +702,7 @@ mod tests {
         let account_id = DigitalAssetAccountId::new();
         let run_id = TransactionSyncRunId::new();
         let occurred_at = "2026-03-01T14:30:05Z"
-            .parse::<DateTime<Utc>>()
+            .parse::<Timestamp>()
             .expect("valid timestamp");
         let event = TransactionSyncEvent::account_sync_progress_single_address(
             run_id,

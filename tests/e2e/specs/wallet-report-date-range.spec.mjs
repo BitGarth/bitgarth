@@ -62,6 +62,9 @@ test("limited Bitcoin reports show the last confirmation beside an unknown closi
     const wallet = row.filter({ hasText: walletLabel });
     await expect(wallet).toBeVisible();
     await expect(wallet.locator(fiat)).toHaveText(["—", "—"]);
+    const reportDates = page.locator(mobile ? ".wr-card-date-label" : ".wr-th-date");
+    const datePattern = /^[A-Z][a-z]{2} \d{2}, \d{4}$/;
+    await expect(reportDates).toHaveText([datePattern, datePattern]);
     const walletNote = wallet.locator(valueCell).nth(1).locator(".wr-last-confirmed");
     await expect(walletNote).toContainText("Limited Bitcoin");
     await expectLastConfirmation(walletNote, observedAt);

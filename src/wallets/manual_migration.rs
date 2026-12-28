@@ -5,12 +5,12 @@ use crate::asset_capabilities::unsynced::UnsyncedAssetInstance;
 use crate::wallets::{
     ManualAssetBalanceAssertionId, ManualAssetDisplayScale, rescale_manual_asset_amount,
 };
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ManualMigrationAssertion {
     pub(crate) assertion_id: ManualAssetBalanceAssertionId,
-    pub(crate) asserted_on: NaiveDate,
+    pub(crate) asserted_on: Date,
     pub(crate) amount: UnsignedAmount,
     pub(crate) source_scale: ManualAssetDisplayScale,
     pub(crate) entered_balance_text: Option<String>,
@@ -20,7 +20,7 @@ pub(crate) struct ManualMigrationAssertion {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ManualMigrationPlannedAssertion {
     pub(crate) assertion_id: ManualAssetBalanceAssertionId,
-    pub(crate) asserted_on: NaiveDate,
+    pub(crate) asserted_on: Date,
     pub(crate) amount: UnsignedAmount,
     pub(crate) entered_balance_text: Option<String>,
     pub(crate) note: Option<String>,
@@ -164,7 +164,7 @@ mod tests {
     use crate::wallets::{
         ManualAssetBalanceAssertionId, ManualAssetDisplayScale, ValidatedManualAssetUnitCode,
     };
-    use chrono::NaiveDate;
+    use jiff::civil::Date;
 
     fn amount(value: u128) -> UnsignedAmount {
         UnsignedAmount::from_u128(value)
@@ -188,7 +188,7 @@ mod tests {
             provider_platform_asset_ref: None,
             assertions: vec![ManualMigrationAssertion {
                 assertion_id: ManualAssetBalanceAssertionId::new(),
-                asserted_on: NaiveDate::from_ymd_opt(2026, 6, 1).expect("valid date"),
+                asserted_on: Date::new(2026, 6, 1).expect("valid date"),
                 amount,
                 source_scale: decimal_precision,
                 entered_balance_text: Some("516.42050900".to_string()),

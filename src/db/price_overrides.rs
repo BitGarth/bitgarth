@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use rust_decimal::Decimal;
 use std::str::FromStr;
@@ -30,16 +30,16 @@ pub(crate) struct PriceOverrideRecord {
     pub(crate) id: String,
     pub(crate) subject: PriceSubject,
     pub(crate) quote_currency: CurrencyCode,
-    pub(crate) price_time_utc: DateTime<Utc>,
+    pub(crate) price_time_utc: Timestamp,
     pub(crate) price: Decimal,
     pub(crate) source_note: Option<String>,
-    pub(crate) created_at: DateTime<Utc>,
-    pub(crate) updated_at: DateTime<Utc>,
+    pub(crate) created_at: Timestamp,
+    pub(crate) updated_at: Timestamp,
 }
 
-fn parse_utc(value: &str, field: &str) -> Result<DateTime<Utc>, DbError> {
-    DateTime::parse_from_rfc3339(value)
-        .map(|dt| dt.with_timezone(&Utc))
+fn parse_utc(value: &str, field: &str) -> Result<Timestamp, DbError> {
+    value
+        .parse::<Timestamp>()
         .map_err(|err| DbError::new(format!("Invalid {field} in price override row: {err}")))
 }
 
@@ -103,9 +103,9 @@ fn lookup_exact_on_connection(
     conn: &rusqlite::Connection,
     subject: &PriceSubject,
     quote_currency: CurrencyCode,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> Result<Option<PriceOverrideRecord>, DbError> {
-    let at_text = at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let at_text = at.strftime("%FT%TZ").to_string();
     let asset_id = storage_codec::to_storage(subject);
     let raw = conn
         .query_row(
@@ -138,14 +138,12 @@ pub(crate) fn has_personal_price_asset(user_id: UserId, asset_id: &str) -> Resul
 pub(crate) fn upsert_price_override(
     user_id: UserId,
     input: NewPriceOverride,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<PriceOverrideRecord, DbError> {
     let id = Ulid::new().to_string();
-    let price_time_utc = input
-        .price_time_utc
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let price_time_utc = input.price_time_utc.strftime("%FT%TZ").to_string();
     let price = input.price.to_string();
-    let now_text = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let now_text = now.strftime("%FT%TZ").to_string();
     let asset_id = storage_codec::to_storage(&input.subject);
     with_user_db_mut(user_id, |conn| {
         conn.execute(
@@ -185,9 +183,9 @@ pub(crate) fn delete_price_override(
     user_id: UserId,
     subject: PriceSubject,
     quote_currency: CurrencyCode,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> Result<(), DbError> {
-    let at_text = at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let at_text = at.strftime("%FT%TZ").to_string();
     let asset_id = storage_codec::to_storage(&subject);
     with_user_db_mut(user_id, |conn| {
         conn.execute(
@@ -214,11 +212,9 @@ pub(crate) fn lookup_price_override(
             local_day_start_utc,
             next_local_day_start_utc,
         } => {
-            let day_start_text =
-                local_day_start_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-            let next_day_start_text =
-                next_local_day_start_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-            let at_text = at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let day_start_text = local_day_start_utc.strftime("%FT%TZ").to_string();
+            let next_day_start_text = next_local_day_start_utc.strftime("%FT%TZ").to_string();
+            let at_text = at.strftime("%FT%TZ").to_string();
             let raw = conn
                 .query_row(
                     &format!(
@@ -249,11 +245,11 @@ pub(crate) fn list_price_overrides_in_range(
     user_id: UserId,
     subject: PriceSubject,
     quote_currency: CurrencyCode,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
+    from: Timestamp,
+    to: Timestamp,
 ) -> Result<Vec<PriceOverrideRecord>, DbError> {
-    let from_text = from.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let to_text = to.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let from_text = from.strftime("%FT%TZ").to_string();
+    let to_text = to.strftime("%FT%TZ").to_string();
     let asset_id = storage_codec::to_storage(&subject);
     with_user_db(user_id, |conn| {
         let mut stmt = conn
@@ -289,21 +285,10 @@ mod tests {
     use crate::asset_views::CatalogAssetKey;
     use crate::db::{acquire_test_runtime, initialize_user_db_for_test};
 
-    fn fixed_utc(
-        year: i32,
-        month: u32,
-        day: u32,
-        hour: u32,
-        minute: u32,
-        second: u32,
-    ) -> DateTime<Utc> {
-        DateTime::from_naive_utc_and_offset(
-            chrono::NaiveDate::from_ymd_opt(year, month, day)
-                .expect("valid date")
-                .and_hms_opt(hour, minute, second)
-                .expect("valid time"),
-            Utc,
-        )
+    fn fixed_utc(year: i16, month: i8, day: i8, hour: i8, minute: i8, second: i8) -> Timestamp {
+        jiff::tz::Offset::UTC
+            .to_timestamp(jiff::civil::date(year, month, day).at(hour, minute, second, 0))
+            .expect("valid timestamp")
     }
 
     fn btc() -> PriceSubject {
@@ -322,21 +307,13 @@ mod tests {
         Decimal::from_str(s).expect("valid decimal")
     }
 
-    fn same_utc_day_lookup(at: DateTime<Utc>) -> OverrideLookup {
-        let day_start = DateTime::from_naive_utc_and_offset(
-            at.date_naive()
-                .and_hms_opt(0, 0, 0)
-                .expect("valid day start"),
-            Utc,
-        );
-        let next_day_start = DateTime::from_naive_utc_and_offset(
-            at.date_naive()
-                .succ_opt()
-                .expect("valid next day")
-                .and_hms_opt(0, 0, 0)
-                .expect("valid next day start"),
-            Utc,
-        );
+    fn same_utc_day_lookup(at: Timestamp) -> OverrideLookup {
+        let day_start = crate::timestamps::utc_date(at)
+            .at(0, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp();
+        let next_day_start = day_start + jiff::SignedDuration::from_hours(24);
         OverrideLookup::SameDayLatestAtOrBefore {
             at,
             local_day_start_utc: day_start,

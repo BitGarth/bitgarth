@@ -13,7 +13,7 @@ use crate::db::account_balance_resolution::{
 use crate::db::balance_reliability::AccountBalanceReliabilityContext;
 use crate::db::error::DbError;
 use crate::wallets::DigitalAssetAccountId;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 
 pub(super) fn native_balance_state_from_amount(amount: UnsignedAmount) -> NativeBalanceState {
@@ -22,7 +22,7 @@ pub(super) fn native_balance_state_from_amount(amount: UnsignedAmount) -> Native
 
 pub(super) fn native_balance_resolution_from_amount(
     amount: UnsignedAmount,
-    balance_date: Option<DateTime<Utc>>,
+    balance_date: Option<Timestamp>,
     balance_reliability: &BalanceReliability,
 ) -> NativeBalanceBoundaryResolution {
     NativeBalanceBoundaryResolution {
@@ -34,7 +34,7 @@ pub(super) fn native_balance_resolution_from_amount(
 }
 
 pub(super) fn canonical_zero_balance_resolution(
-    balance_date: Option<DateTime<Utc>>,
+    balance_date: Option<Timestamp>,
     balance_reliability: &BalanceReliability,
 ) -> NativeBalanceBoundaryResolution {
     NativeBalanceBoundaryResolution {
@@ -46,7 +46,7 @@ pub(super) fn canonical_zero_balance_resolution(
 }
 
 pub(super) fn unknown_balance_resolution(
-    balance_date: Option<DateTime<Utc>>,
+    balance_date: Option<Timestamp>,
     balance_reliability: &BalanceReliability,
 ) -> NativeBalanceBoundaryResolution {
     NativeBalanceBoundaryResolution {
@@ -194,10 +194,10 @@ fn load_account_api_confirmed_balance(
 pub(super) fn load_balance_as_of_date(
     conn: &rusqlite::Connection,
     account_id: DigitalAssetAccountId,
-    as_of: DateTime<Utc>,
+    as_of: Timestamp,
 ) -> Result<Option<UnsignedAmount>, DbError> {
     let account_id_raw = account_id.to_string();
-    let as_of_raw = as_of.to_rfc3339();
+    let as_of_raw = crate::timestamps::rfc3339(as_of);
     let row = conn
         .query_row(
             "SELECT closing_balance_hi, closing_balance_lo
@@ -227,10 +227,10 @@ pub(super) fn load_balance_as_of_date(
 pub(super) fn load_balance_before_date(
     conn: &rusqlite::Connection,
     account_id: DigitalAssetAccountId,
-    before: DateTime<Utc>,
+    before: Timestamp,
 ) -> Result<Option<UnsignedAmount>, DbError> {
     let account_id_raw = account_id.to_string();
-    let before_raw = before.to_rfc3339();
+    let before_raw = crate::timestamps::rfc3339(before);
     let row = conn
         .query_row(
             "SELECT closing_balance_hi, closing_balance_lo
@@ -260,7 +260,7 @@ pub(super) fn load_balance_before_date(
 pub(super) fn load_first_transaction_date(
     conn: &rusqlite::Connection,
     account_id: DigitalAssetAccountId,
-) -> Result<Option<DateTime<Utc>>, DbError> {
+) -> Result<Option<Timestamp>, DbError> {
     let account_id_raw = account_id.to_string();
     let raw: Option<String> = conn
         .query_row(
@@ -285,25 +285,25 @@ pub(super) fn load_first_transaction_date(
 /// Raw inputs from DB queries, before resolution into final opening/closing values.
 #[cfg_attr(test, derive(Debug, Clone, PartialEq, Eq))]
 pub(crate) struct BalanceResolutionInputs {
-    pub(crate) from_date: Option<DateTime<Utc>>,
-    pub(crate) to_date: Option<DateTime<Utc>>,
-    pub(crate) first_transaction_date: Option<DateTime<Utc>>,
-    pub(crate) last_successful_sync_date: Option<DateTime<Utc>>,
+    pub(crate) from_date: Option<Timestamp>,
+    pub(crate) to_date: Option<Timestamp>,
+    pub(crate) first_transaction_date: Option<Timestamp>,
+    pub(crate) last_successful_sync_date: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct NativeBalanceBoundaryRequest {
     pub(super) boundary_kind: NativeBalanceBoundaryKind,
-    pub(super) requested_boundary_date: Option<DateTime<Utc>>,
-    pub(super) first_transaction_date: Option<DateTime<Utc>>,
+    pub(super) requested_boundary_date: Option<Timestamp>,
+    pub(super) first_transaction_date: Option<Timestamp>,
     pub(super) transaction_history_pending: bool,
 }
 
 /// Resolved opening/closing balance dates for the transactions page.
 #[cfg_attr(test, derive(Debug, Clone, PartialEq, Eq))]
 pub(crate) struct ResolvedBalanceDates {
-    pub(crate) opening_balance_date: Option<DateTime<Utc>>,
-    pub(crate) closing_balance_date: Option<DateTime<Utc>>,
+    pub(crate) opening_balance_date: Option<Timestamp>,
+    pub(crate) closing_balance_date: Option<Timestamp>,
 }
 
 pub(crate) fn resolve_balance_dates(inputs: BalanceResolutionInputs) -> ResolvedBalanceDates {

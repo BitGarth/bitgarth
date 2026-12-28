@@ -1,7 +1,9 @@
 //! Current spot prices via CoinGecko, cached in prices.db.
 //! Server-only.
 
+use super::interactive_lookups::{LookupIssue, Operation};
 use crate::integrations::coingecko::CoinGeckoCredentialMode;
+use crate::integrations::coingecko::pacing::KeylessAccess;
 use crate::models::{ApiKeyProvider, CurrencyCode, SimpleApiKey, UserId};
 use crate::{
     backend::{
@@ -10,7 +12,7 @@ use crate::{
     },
     db::ManualAssetAccountRow,
 };
-use chrono::Utc;
+use jiff::Timestamp;
 use rust_decimal::Decimal;
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
@@ -49,7 +51,7 @@ pub(crate) fn seed_price_for_test(id: &str, currency: CurrencyCode, price: &str)
                 provider_quote_id: Some(currency.code().to_lowercase()),
                 price: parsed_price,
                 observed_at: None,
-                retrieved_at: Utc::now(),
+                retrieved_at: Timestamp::now(),
                 license_scope: "public_keyless".to_string(),
             },
         );
@@ -62,6 +64,7 @@ pub(crate) fn seed_price_for_test(id: &str, currency: CurrencyCode, price: &str)
 /// simply absent from the returned map (caller shows "no price").
 async fn current_prices(
     user_id: UserId,
+    access: KeylessAccess,
     requests: &[PriceRequest],
     currency: CurrencyCode,
 ) -> HashMap<String, Decimal> {
@@ -75,8 +78,14 @@ async fn current_prices(
                 ApiKeyProvider::CoinGecko,
             ))
         },
-        |user_id, credential_mode, provider_ids, vs_currency| {
-            fetch_simple_price_blocking(user_id, credential_mode, &provider_ids, &vs_currency)
+        move |user_id, credential_mode, provider_ids, vs_currency| {
+            fetch_simple_price_blocking(
+                user_id,
+                credential_mode,
+                access,
+                &provider_ids,
+                &vs_currency,
+            )
         },
     )
     .await
@@ -96,7 +105,7 @@ where
             CoinGeckoCredentialMode,
             Vec<String>,
             String,
-        ) -> Option<HashMap<String, Decimal>>
+        ) -> Result<HashMap<String, Decimal>, LookupIssue>
         + Send
         + 'static,
 {
@@ -108,7 +117,7 @@ where
         })
         .collect();
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let mut prices_by_provider_id = HashMap::new();
     let mut hit_requests = HashSet::new();
     let conn = match crate::db::open_migrated_prices_db() {
@@ -157,7 +166,8 @@ where
     let credential_mode = match credential_loader() {
         Ok(mode) => mode,
         Err(err) => {
-            tracing::warn!(
+            Operation::CurrentPrice.record(LookupIssue::Failed("credentials"));
+            tracing::debug!(
                 sqlite_code = err.sqlite_failure().map(|failure| failure.extended_code),
                 "current prices: failed to load CoinGecko API key; skipping provider request"
             );
@@ -168,7 +178,7 @@ where
     let license_scope = match credential_mode.request_config() {
         Ok(config) => config.license_scope.to_string(),
         Err(_) => {
-            tracing::warn!("current prices: invalid CoinGecko credential mode");
+            Operation::CurrentPrice.record(LookupIssue::Failed("configuration"));
             return prices_by_provider_id;
         }
     };
@@ -186,44 +196,54 @@ where
         price_fetcher(user_id, credential_mode, provider_ids, fetch_vs_currency)
     })
     .await
-    .ok()
-    .flatten();
+    .unwrap_or(Err(LookupIssue::Failed("worker_join")));
 
-    if let Some(fresh) = fetched {
-        if let Some(conn) = conn.as_ref() {
-            let retrieved_at = Utc::now();
-            for request in &misses {
-                if let Some(price) = fresh.get(&request.provider_asset_id)
-                    && let Err(err) = crate::db::upsert_current_price_cache(
-                        conn,
-                        crate::db::CurrentPriceCacheUpsert {
-                            asset_id: request.asset_id.clone(),
-                            quote_currency: currency,
-                            provider: CURRENT_PRICE_PROVIDER_COINGECKO.to_string(),
-                            provider_asset_id: request.provider_asset_id.clone(),
-                            provider_quote_id: Some(vs_currency.clone()),
-                            price: *price,
-                            observed_at: None,
-                            retrieved_at,
-                            license_scope: license_scope.clone(),
-                        },
-                    )
-                {
-                    tracing::warn!(
-                        sqlite_code = err.sqlite_failure().map(|failure| failure.extended_code),
-                        "current prices: failed to persist current price"
-                    );
-                }
+    let fresh = match fetched {
+        Ok(fresh) => fresh,
+        Err(issue) => {
+            Operation::CurrentPrice.record(issue);
+            return prices_by_provider_id;
+        }
+    };
+    if misses
+        .iter()
+        .any(|request| !fresh.contains_key(&request.provider_asset_id))
+    {
+        Operation::CurrentPrice.record(LookupIssue::Failed("missing_quote"));
+    }
+    if let Some(conn) = conn.as_ref() {
+        let retrieved_at = Timestamp::now();
+        for request in &misses {
+            if let Some(price) = fresh.get(&request.provider_asset_id)
+                && let Err(err) = crate::db::upsert_current_price_cache(
+                    conn,
+                    crate::db::CurrentPriceCacheUpsert {
+                        asset_id: request.asset_id.clone(),
+                        quote_currency: currency,
+                        provider: CURRENT_PRICE_PROVIDER_COINGECKO.to_string(),
+                        provider_asset_id: request.provider_asset_id.clone(),
+                        provider_quote_id: Some(vs_currency.clone()),
+                        price: *price,
+                        observed_at: None,
+                        retrieved_at,
+                        license_scope: license_scope.clone(),
+                    },
+                )
+            {
+                tracing::warn!(
+                    sqlite_code = err.sqlite_failure().map(|failure| failure.extended_code),
+                    "current prices: failed to persist current price"
+                );
             }
-        } else {
-            tracing::warn!(
-                "current prices: fetched prices but skipped persistence because prices db was unavailable"
-            );
         }
+    } else {
+        tracing::warn!(
+            "current prices: fetched prices but skipped persistence because prices db was unavailable"
+        );
+    }
 
-        for (provider_asset_id, price) in fresh {
-            prices_by_provider_id.insert(provider_asset_id, price);
-        }
+    for (provider_asset_id, price) in fresh {
+        prices_by_provider_id.insert(provider_asset_id, price);
     }
     prices_by_provider_id
 }
@@ -243,7 +263,7 @@ pub(crate) async fn selected_manual_asset_current_price(
         asset_id: request.asset_id.clone(),
         provider_asset_id: request.provider_asset_id.clone(),
     };
-    let now = Utc::now();
+    let now = Timestamp::now();
 
     match crate::db::open_migrated_prices_db() {
         Ok(conn) => match crate::db::load_fresh_current_price_cache(
@@ -287,10 +307,15 @@ pub(crate) async fn selected_manual_asset_current_price(
         return None;
     }
 
-    current_prices(user_id, &[request], currency)
-        .await
-        .get(&provider_asset_id)
-        .copied()
+    current_prices(
+        user_id,
+        KeylessAccess::lookup(user_id, allow_remote_lookup),
+        &[request],
+        currency,
+    )
+    .await
+    .get(&provider_asset_id)
+    .copied()
 }
 
 pub(crate) async fn apply_wallet_valuations(
@@ -300,7 +325,13 @@ pub(crate) async fn apply_wallet_valuations(
     currency: CurrencyCode,
 ) -> WalletsValueSummaryView {
     let requests = collect_price_requests(wallets, manual_rows);
-    let prices = current_prices(user_id, &requests, currency).await;
+    let prices = current_prices(
+        user_id,
+        KeylessAccess::UserSetting(user_id),
+        &requests,
+        currency,
+    )
+    .await;
 
     apply_wallet_valuations_from_prices(wallets, manual_rows, &prices, currency)
 }
@@ -706,9 +737,10 @@ where
 fn fetch_simple_price_blocking(
     user_id: UserId,
     credential_mode: CoinGeckoCredentialMode,
+    access: KeylessAccess,
     ids: &[String],
     vs_currency: &str,
-) -> Option<HashMap<String, Decimal>> {
+) -> Result<HashMap<String, Decimal>, LookupIssue> {
     use crate::integrations::coingecko::client::CoingeckoClient;
     use crate::traces::client::{IntegrationLabel, TracedBlockingClient};
 
@@ -717,11 +749,11 @@ fn fetch_simple_price_blocking(
             .configure(|b| b.timeout(REQUEST_TIMEOUT))
             .redact_headers(&["x-cg-pro-api-key"])
             .build()
-            .ok()?;
-    let client = CoingeckoClient::from_credential_mode(traced, credential_mode).ok()?;
+            .map_err(|_| LookupIssue::Failed("client_setup"))?;
+    let client = CoingeckoClient::from_credential_mode(traced, credential_mode, access)?;
 
     let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
-    let response = client.simple_price(&id_refs, vs_currency).ok()?;
+    let response = client.simple_price(&id_refs, vs_currency)?;
 
     let mut out = HashMap::new();
     for (id, by_currency) in response {
@@ -731,7 +763,7 @@ fn fetch_simple_price_blocking(
             out.insert(id, price);
         }
     }
-    Some(out)
+    Ok(out)
 }
 
 #[cfg(all(test, feature = "server", not(bitgarth_db_unit_only)))]
@@ -1283,7 +1315,7 @@ mod tests {
                     .lock()
                     .unwrap()
                     .push((provider_ids, vs_currency));
-                Some(HashMap::new())
+                Ok(HashMap::new())
             },
         )
         .await;
@@ -1377,9 +1409,9 @@ mod tests {
                 provider_quote_id: Some("usd".to_string()),
                 price: Decimal::from_str("0.11").unwrap(),
                 observed_at: None,
-                retrieved_at: Utc::now()
+                retrieved_at: Timestamp::now()
                     - crate::db::CURRENT_PRICE_CACHE_TTL
-                    - chrono::Duration::seconds(1),
+                    - jiff::SignedDuration::from_secs(1),
                 license_scope: "public_keyless".to_string(),
             },
         )
@@ -1412,7 +1444,7 @@ mod tests {
                     vs_currency.clone(),
                     license_scope,
                 ));
-                Some(HashMap::from([
+                Ok(HashMap::from([
                     (
                         stale_asset_id.to_string(),
                         Decimal::from_str("1.23").unwrap(),
@@ -1457,7 +1489,7 @@ mod tests {
             ],
             usd,
             CURRENT_PRICE_PROVIDER_COINGECKO,
-            Utc::now(),
+            Timestamp::now(),
         )
         .unwrap();
         let cached: HashMap<_, _> = rows
@@ -1506,7 +1538,7 @@ mod tests {
                 assert_eq!(config.license_scope, "coingecko_pro_key");
                 assert_eq!(provider_ids, vec![asset_id.to_string()]);
                 assert_eq!(vs_currency, "usd");
-                Some(HashMap::from([(
+                Ok(HashMap::from([(
                     asset_id.to_string(),
                     Decimal::from_str("7.89").unwrap(),
                 )]))
@@ -1526,7 +1558,7 @@ mod tests {
             }],
             usd,
             CURRENT_PRICE_PROVIDER_COINGECKO,
-            Utc::now(),
+            Timestamp::now(),
         )
         .unwrap();
         assert_eq!(rows.len(), 1);

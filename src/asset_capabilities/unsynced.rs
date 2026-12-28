@@ -1,7 +1,7 @@
 use super::UnitCode;
 use crate::wallets::ValidatedManualAssetUnitCode;
 use crate::wallets::labels::ManualAssetDisplayScale;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use once_cell::sync::OnceCell;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -57,7 +57,7 @@ pub(crate) struct UnsyncedAssetInstance {
     pub(crate) symbol: Option<AssetDisplaySymbol>,
     pub(crate) network_name: String,
     pub(crate) decimal_precision: ManualAssetDisplayScale,
-    pub(crate) updated_at: DateTime<Utc>,
+    pub(crate) updated_at: Timestamp,
     pub(crate) coingecko_id: CoingeckoAssetId,
 }
 
@@ -256,9 +256,10 @@ fn convert_asset(asset: CatalogAsset) -> Result<UnsyncedAssetInstance, UnsyncedC
     };
     let network_id = UnsyncedNetworkId::parse(&asset.network_id)?;
     let decimal_precision = parse_decimal_precision(asset.decimal_precision)?;
-    let updated_at = DateTime::parse_from_rfc3339(&asset.updated_at)
-        .map_err(|error| UnsyncedCatalogError::new(format!("invalid updated_at: {error}")))?
-        .with_timezone(&Utc);
+    let updated_at = asset
+        .updated_at
+        .parse::<Timestamp>()
+        .map_err(|error| UnsyncedCatalogError::new(format!("invalid updated_at: {error}")))?;
 
     Ok(UnsyncedAssetInstance {
         id: UnsyncedAssetInstanceId {
@@ -454,7 +455,7 @@ mod tests {
         assert_eq!(instance.network_name, "Solana");
         assert_eq!(instance.decimal_precision.as_u8(), 9);
         assert_eq!(
-            instance.updated_at.to_rfc3339(),
+            crate::timestamps::rfc3339(instance.updated_at),
             "2026-05-31T10:30:00+00:00"
         );
         assert_eq!(instance.coingecko_id.as_str(), "solana");

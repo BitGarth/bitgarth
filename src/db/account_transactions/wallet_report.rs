@@ -16,15 +16,15 @@ use crate::report_dates::{
     local_report_date_to_utc_boundary,
 };
 use crate::wallets::{DigitalAssetAccountId, WalletId};
-use chrono::{DateTime, Datelike, NaiveDate, Utc};
+use jiff::{Timestamp, civil::Date};
 use rusqlite::{OptionalExtension, params};
 use std::str::FromStr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BitcoinBalanceObservation {
     pub(crate) amount: UnsignedAmount,
-    pub(crate) observed_at: DateTime<Utc>,
-    pub(crate) latest_observed_at: Option<DateTime<Utc>>,
+    pub(crate) observed_at: Timestamp,
+    pub(crate) latest_observed_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,11 +38,11 @@ pub(crate) struct WalletReportAccountRow {
     pub(crate) opening_balance_state: WalletReportBalanceState,
     pub(crate) opening_balance: Option<UnsignedAmount>,
     pub(crate) opening_balance_reliability: BalanceReliability,
-    pub(crate) opening_balance_date: Option<NaiveDate>,
+    pub(crate) opening_balance_date: Option<Date>,
     pub(crate) closing_balance_state: WalletReportBalanceState,
     pub(crate) closing_balance: Option<UnsignedAmount>,
     pub(crate) closing_balance_reliability: BalanceReliability,
-    pub(crate) closing_balance_date: Option<NaiveDate>,
+    pub(crate) closing_balance_date: Option<Date>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,10 +55,10 @@ pub(crate) enum WalletReportBalanceState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WalletReportData {
     pub(crate) wallet_label: String,
-    pub(crate) resolved_from: NaiveDate,
-    pub(crate) resolved_to: NaiveDate,
-    pub(crate) default_this_year_from: NaiveDate,
-    pub(crate) default_this_year_to: NaiveDate,
+    pub(crate) resolved_from: Date,
+    pub(crate) resolved_to: Date,
+    pub(crate) default_this_year_from: Date,
+    pub(crate) default_this_year_to: Date,
     pub(crate) accounts: Vec<WalletReportAccountRow>,
 }
 
@@ -71,10 +71,10 @@ pub(crate) struct HoldingsReportWalletData {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HoldingsReportData {
-    pub(crate) resolved_from: NaiveDate,
-    pub(crate) resolved_to: NaiveDate,
-    pub(crate) default_this_year_from: NaiveDate,
-    pub(crate) default_this_year_to: NaiveDate,
+    pub(crate) resolved_from: Date,
+    pub(crate) resolved_to: Date,
+    pub(crate) default_this_year_from: Date,
+    pub(crate) default_this_year_to: Date,
     pub(crate) wallets: Vec<HoldingsReportWalletData>,
 }
 
@@ -117,17 +117,14 @@ pub(super) struct WalletReportAccountMeta {
     pub(super) network: crate::wallets::Network,
 }
 
-pub(super) fn local_date_in_timezone(
-    timestamp: chrono::DateTime<Utc>,
-    timezone: UserTimezone,
-) -> NaiveDate {
-    timestamp.with_timezone(&timezone.0).date_naive()
+pub(super) fn local_date_in_timezone(timestamp: jiff::Timestamp, timezone: UserTimezone) -> Date {
+    timestamp.to_zoned(timezone.zone()).date()
 }
 
 pub(super) fn wallet_consistent_sync_date(
-    sync_dates: &[Option<chrono::DateTime<Utc>>],
+    sync_dates: &[Option<jiff::Timestamp>],
     timezone: UserTimezone,
-) -> Option<NaiveDate> {
+) -> Option<Date> {
     if sync_dates.iter().any(Option::is_none) {
         return None;
     }
@@ -140,10 +137,10 @@ pub(super) fn wallet_consistent_sync_date(
 }
 
 pub(super) fn resolve_wallet_report_default_range(
-    today_local: NaiveDate,
-    wallet_consistent_sync_date: Option<NaiveDate>,
+    today_local: Date,
+    wallet_consistent_sync_date: Option<Date>,
 ) -> Result<LocalReportDateRange, WalletReportLoadError> {
-    let from = NaiveDate::from_ymd_opt(today_local.year(), 1, 1).ok_or_else(|| {
+    let from = Date::new(today_local.year(), 1, 1).ok().ok_or_else(|| {
         WalletReportLoadError::Database(DbError::new(
             "Failed to resolve wallet report default start date",
         ))
@@ -154,28 +151,29 @@ pub(super) fn resolve_wallet_report_default_range(
 
 pub(super) fn resolve_wallet_report_range(
     defaults: LocalReportDateRange,
-    from: Option<NaiveDate>,
-    to: Option<NaiveDate>,
+    from: Option<Date>,
+    to: Option<Date>,
 ) -> Result<LocalReportDateRange, WalletReportLoadError> {
     LocalReportDateRange::new(from.unwrap_or(defaults.from()), to.unwrap_or(defaults.to()))
         .map_err(WalletReportLoadError::InvalidDateRange)
 }
 
-fn current_year_to_date_range(
-    today: NaiveDate,
-) -> Result<LocalReportDateRange, WalletReportLoadError> {
-    let first_day = NaiveDate::from_ymd_opt(today.year(), 1, 1).ok_or(
-        WalletReportLoadError::InvalidDateRange(LocalReportDateRangeError::InvertedRange),
-    )?;
+fn current_year_to_date_range(today: Date) -> Result<LocalReportDateRange, WalletReportLoadError> {
+    let first_day =
+        Date::new(today.year(), 1, 1)
+            .ok()
+            .ok_or(WalletReportLoadError::InvalidDateRange(
+                LocalReportDateRangeError::InvertedRange,
+            ))?;
     LocalReportDateRange::new(first_day, today).map_err(WalletReportLoadError::InvalidDateRange)
 }
 
 pub(super) fn resolve_wallet_report_range_plan(
-    today_local: NaiveDate,
-    sync_dates: &[Option<chrono::DateTime<Utc>>],
+    today_local: Date,
+    sync_dates: &[Option<jiff::Timestamp>],
     timezone: UserTimezone,
-    from: Option<NaiveDate>,
-    to: Option<NaiveDate>,
+    from: Option<Date>,
+    to: Option<Date>,
 ) -> Result<WalletReportRangePlan, WalletReportLoadError> {
     let default_range = resolve_wallet_report_default_range(
         today_local,
@@ -190,8 +188,8 @@ pub(super) fn resolve_wallet_report_range_plan(
 }
 
 pub(super) fn resolve_holdings_report_default_range(
-    today_local: NaiveDate,
-    sync_dates: &[Option<chrono::DateTime<Utc>>],
+    today_local: Date,
+    sync_dates: &[Option<jiff::Timestamp>],
     timezone: UserTimezone,
 ) -> Result<LocalReportDateRange, WalletReportLoadError> {
     if sync_dates.is_empty() {
@@ -205,11 +203,11 @@ pub(super) fn resolve_holdings_report_default_range(
 }
 
 fn resolve_holdings_report_range_plan(
-    today_local: NaiveDate,
-    sync_dates: &[Option<chrono::DateTime<Utc>>],
+    today_local: Date,
+    sync_dates: &[Option<jiff::Timestamp>],
     timezone: UserTimezone,
-    from: Option<NaiveDate>,
-    to: Option<NaiveDate>,
+    from: Option<Date>,
+    to: Option<Date>,
 ) -> Result<WalletReportRangePlan, WalletReportLoadError> {
     let default_range = resolve_holdings_report_default_range(today_local, sync_dates, timezone)?;
     let requested_range = resolve_wallet_report_range(default_range, from, to)?;
@@ -299,7 +297,7 @@ pub(super) fn wallet_report_balance_state_from_native(
 fn bitcoin_report_coverage_through(
     conn: &rusqlite::Connection,
     account_id: DigitalAssetAccountId,
-) -> Result<Option<DateTime<Utc>>, DbError> {
+) -> Result<Option<Timestamp>, DbError> {
     let earliest_start: Option<String> = conn
         .query_row(
             "SELECT CASE WHEN COUNT(tss.last_started_at) = COUNT(*)
@@ -347,8 +345,8 @@ fn load_last_confirmed_bitcoin(
 pub(crate) fn load_wallet_report(
     user_id: UserId,
     wallet_id: WalletId,
-    from: Option<NaiveDate>,
-    to: Option<NaiveDate>,
+    from: Option<Date>,
+    to: Option<Date>,
     timezone: UserTimezone,
     history_cap: crate::transactions::TransactionCount,
 ) -> Result<WalletReportData, WalletReportLoadError> {
@@ -371,7 +369,7 @@ pub(crate) fn load_wallet_report(
             .iter()
             .map(|(_, _, reliability_context)| reliability_context.last_successful_sync_date)
             .collect::<Vec<_>>();
-        let today_local = local_date_in_timezone(Utc::now(), timezone);
+        let today_local = local_date_in_timezone(Timestamp::now(), timezone);
         let default_range = resolve_wallet_report_default_range(
             today_local,
             wallet_consistent_sync_date(&sync_dates, timezone),
@@ -486,10 +484,10 @@ pub(crate) fn load_wallet_report(
 
 pub(crate) fn load_holdings_report(
     user_id: UserId,
-    from: Option<NaiveDate>,
-    to: Option<NaiveDate>,
+    from: Option<Date>,
+    to: Option<Date>,
     timezone: UserTimezone,
-    today: NaiveDate,
+    today: Date,
     history_cap: crate::transactions::TransactionCount,
 ) -> Result<HoldingsReportData, WalletReportLoadError> {
     let range_plan = load_holdings_report_range_plan(user_id, from, to, timezone, today)?;
@@ -526,10 +524,10 @@ pub(crate) fn load_holdings_report(
 
 pub(crate) fn load_holdings_report_range_plan(
     user_id: UserId,
-    from: Option<NaiveDate>,
-    to: Option<NaiveDate>,
+    from: Option<Date>,
+    to: Option<Date>,
     timezone: UserTimezone,
-    today_local: NaiveDate,
+    today_local: Date,
 ) -> Result<WalletReportRangePlan, WalletReportLoadError> {
     with_user_db(user_id, |conn| {
         let mut stmt = conn
@@ -563,10 +561,10 @@ pub(crate) fn load_holdings_report_range_plan(
 pub(crate) fn load_wallet_report_range_plan(
     user_id: UserId,
     wallet_id: WalletId,
-    from: Option<NaiveDate>,
-    to: Option<NaiveDate>,
+    from: Option<Date>,
+    to: Option<Date>,
     timezone: UserTimezone,
-    today_local: NaiveDate,
+    today_local: Date,
 ) -> Result<WalletReportRangePlan, WalletReportLoadError> {
     with_user_db(user_id, |conn| {
         load_wallet_label(conn, wallet_id)?;
@@ -591,9 +589,8 @@ mod tests {
     fn holdings_report_empty_user_uses_current_year_to_date_default() {
         let user_id = crate::db::test_fixtures::unique_user_id();
         crate::db::test_fixtures::setup_test_user(user_id);
-        let today = NaiveDate::from_ymd_opt(2026, 7, 4).expect("valid date");
-        let timezone =
-            crate::models::UserTimezone("Europe/Amsterdam".parse().expect("valid timezone"));
+        let today = Date::new(2026, 7, 4).expect("valid date");
+        let timezone = "Europe/Amsterdam".parse().expect("valid timezone");
 
         let report = load_holdings_report(
             user_id,
@@ -607,13 +604,10 @@ mod tests {
 
         assert_eq!(
             report.default_this_year_from,
-            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap()
+            Date::new(2026, 1, 1).unwrap()
         );
         assert_eq!(report.default_this_year_to, today);
-        assert_eq!(
-            report.resolved_from,
-            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap()
-        );
+        assert_eq!(report.resolved_from, Date::new(2026, 1, 1).unwrap());
         assert_eq!(report.resolved_to, today);
         assert!(report.wallets.is_empty());
     }

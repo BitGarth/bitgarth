@@ -34,7 +34,7 @@ use crate::tasks::jobs::user_transaction_monitor::UserTransactionMonitorError;
 use crate::transactions::TxHash;
 use crate::wallets::DigitalAssetAddressId;
 use crate::wallets::Network;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::collections::{BTreeMap, HashSet};
 
 pub(crate) fn map_retained_etherscan_touched_hashes(
@@ -139,7 +139,7 @@ pub(crate) struct MempoolPageIngestionRequest<'a> {
     pub(crate) page_cursor: Option<&'a str>,
     pub(crate) scan_start_run_id: Option<SyncRunId>,
     pub(crate) network: Network,
-    pub(crate) observed_at: DateTime<Utc>,
+    pub(crate) observed_at: Timestamp,
 }
 
 #[derive(Clone, Copy)]
@@ -149,7 +149,7 @@ pub(crate) struct MempoolRequestFailureRecord<'a> {
     pub(crate) scope_address_id: DigitalAssetAddressId,
     pub(crate) page_kind: RawMempoolPageKind,
     pub(crate) page_cursor: Option<&'a str>,
-    pub(crate) attempted_at: DateTime<Utc>,
+    pub(crate) attempted_at: Timestamp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,7 +159,7 @@ pub(crate) struct EtherscanPageIngestionRequest<'a> {
     pub(crate) source_connection_id: &'a SourceConnectionId,
     pub(crate) chain_id: EtherscanChainId,
     pub(crate) network: Network,
-    pub(crate) observed_at: DateTime<Utc>,
+    pub(crate) observed_at: Timestamp,
 }
 
 #[derive(Clone, Copy)]
@@ -169,7 +169,7 @@ pub(crate) struct EtherscanRequestFailureRecord<'a> {
     pub(crate) scope_address_id: DigitalAssetAddressId,
     pub(crate) request_kind: EtherscanRequestKind,
     pub(crate) request_metadata: &'a EtherscanRequestMetadata,
-    pub(crate) attempted_at: DateTime<Utc>,
+    pub(crate) attempted_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -888,11 +888,14 @@ pub(crate) fn request_attempt_outcome_for_etherscan_error(
                 response_body: None,
             },
         )),
-        // Etherscan reports API failures with HTTP 200; retain them in the allowed
-        // failure-diagnostic outcome rather than as a successful HTTP response.
-        EtherscanError::ApiError { message, .. } => Ok(RequestAttemptOutcome::DeserializeError(
+        // Etherscan can report an API failure inside a successful HTTP response.
+        EtherscanError::ApiError {
+            http_status,
+            message,
+            ..
+        } => Ok(RequestAttemptOutcome::DeserializeError(
             RequestAttemptHttpResponse {
-                http_status_code: HttpStatusCode::try_new(200)?,
+                http_status_code: HttpStatusCode::try_new(*http_status)?,
                 response_headers_json: None,
                 response_body: request_attempt_response_body(Some(message.as_bytes())),
             },
@@ -1115,6 +1118,7 @@ mod pure_tests {
     #[test]
     fn request_attempt_outcome_for_etherscan_error_retains_api_error_diagnostics() {
         let outcome = request_attempt_outcome_for_etherscan_error(&EtherscanError::ApiError {
+            http_status: 200,
             status: "0".to_string(),
             message: "Max rate limit reached".to_string(),
         })
@@ -1187,7 +1191,7 @@ mod tests {
                 asset_id: SyncedAssetId::Bitcoin,
                 network: Network::Mainnet,
                 trigger_kind: SyncRunTriggerKind::Manual,
-                started_at: Utc::now(),
+                started_at: Timestamp::now(),
                 summary_json: None,
             },
         )
@@ -1207,7 +1211,7 @@ mod tests {
                 asset_id: SyncedAssetId::Ethereum,
                 network: Network::Mainnet,
                 trigger_kind: SyncRunTriggerKind::Manual,
-                started_at: Utc::now(),
+                started_at: Timestamp::now(),
                 summary_json: None,
             },
         )
@@ -1225,11 +1229,11 @@ mod tests {
             Network::Mainnet,
             None,
             Some(&wallet_label("mempool raw executor")),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("bitcoin address should insert");
         let sync_run = start_mempool_sync_run(user_id, inserted.address_id);
-        let observed_at = Utc::now();
+        let observed_at = Timestamp::now();
 
         let error = ingest_mempool_page(
             MempoolPageIngestionRequest {
@@ -1289,7 +1293,7 @@ mod tests {
             Network::Mainnet,
             None,
             Some(&wallet_label("mempool page observation")),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("bitcoin address should insert");
         let sync_run = start_mempool_sync_run(user_id, inserted.address_id);
@@ -1307,7 +1311,7 @@ mod tests {
                 page_cursor: Some(&previous_cursor),
                 scan_start_run_id: Some(scan_start_run_id),
                 network: Network::Mainnet,
-                observed_at: Utc::now(),
+                observed_at: Timestamp::now(),
             },
             MempoolTransactionPage {
                 request_url: Url::parse("https://mempool.space/api/address/bc1qtest/txs/chain/previous")
@@ -1362,7 +1366,7 @@ mod tests {
             Network::Mainnet,
             None,
             Some(&wallet_label("empty mempool page observation")),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("bitcoin address should insert");
         let sync_run = start_mempool_sync_run(user_id, inserted.address_id);
@@ -1377,7 +1381,7 @@ mod tests {
                 page_cursor: Some("previous"),
                 scan_start_run_id: None,
                 network: Network::Mainnet,
-                observed_at: Utc::now(),
+                observed_at: Timestamp::now(),
             },
             MempoolTransactionPage {
                 request_url: Url::parse(
@@ -1410,10 +1414,10 @@ mod tests {
             user_id,
             &sample_eth_address("42"),
             "etherscan raw executor",
-            Utc::now(),
+            Timestamp::now(),
         );
         let sync_run = start_etherscan_sync_run(user_id, inserted.address_id);
-        let observed_at = Utc::now();
+        let observed_at = Timestamp::now();
         let first_raw = r#"{"hash":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa21","blockNumber":"100","timeStamp":"1","from":"0x1111111111111111111111111111111111111111","to":"0x2222222222222222222222222222222222222222","value":"5","gasPrice":"7","gasUsed":"9","isError":"0","txreceipt_status":"1","nonce":"1"}"#;
         let second_raw = r#"{"hash":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa22","blockNumber":"101","timeStamp":"2","from":"0x1111111111111111111111111111111111111111","to":"0x3333333333333333333333333333333333333333","value":"6","gasPrice":"8","gasUsed":"10","isError":"0","txreceipt_status":"1","nonce":"2"}"#;
 

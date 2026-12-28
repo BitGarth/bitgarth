@@ -10,7 +10,7 @@ use crate::transactions::{
     TransactionCount, TransactionSyncResult, TransactionSyncRunId, compute_aggregate_sync_result,
 };
 use crate::wallets::{DigitalAssetAccountId, DigitalAssetAddressId};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use ulid::Ulid;
 
@@ -19,15 +19,15 @@ pub(crate) struct MempoolAddressObservationSuccess {
     pub(crate) confirmed_tx_count: TransactionCount,
     pub(crate) confirmed_balance: Option<ApiConfirmedBalance>,
     pub(crate) tip_height: ChainTipHeight,
-    pub(crate) observed_at: DateTime<Utc>,
+    pub(crate) observed_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AddressSyncCompletion {
     address_id: DigitalAssetAddressId,
     run_id: TransactionSyncRunId,
-    started_at: DateTime<Utc>,
-    completed_at: DateTime<Utc>,
+    started_at: Timestamp,
+    completed_at: Timestamp,
     result: TransactionSyncResult,
     last_error: Option<SyncErrorMessage>,
     last_tip_height: Option<ChainTipHeight>,
@@ -55,8 +55,8 @@ impl AddressSyncCompletion {
     fn from_failure(
         address_id: DigitalAssetAddressId,
         run_id: TransactionSyncRunId,
-        started_at: DateTime<Utc>,
-        completed_at: DateTime<Utc>,
+        started_at: Timestamp,
+        completed_at: Timestamp,
         error: &SyncErrorMessage,
     ) -> Self {
         Self {
@@ -98,18 +98,18 @@ fn account_exists_for_integration_state(
 struct UpsertAccountIntegrationSyncStateRequest<'a> {
     account_id: DigitalAssetAccountId,
     integration_id: SyncIntegrationId,
-    last_started_at: Option<DateTime<Utc>>,
-    last_completed_at: Option<DateTime<Utc>>,
+    last_started_at: Option<Timestamp>,
+    last_completed_at: Option<Timestamp>,
     last_result: Option<AggregateSyncResult>,
     last_error: Option<&'a SyncErrorMessage>,
-    updated_at: DateTime<Utc>,
+    updated_at: Timestamp,
 }
 
 fn upsert_account_integration_sync_state_row(
     conn: &rusqlite::Connection,
     request: UpsertAccountIntegrationSyncStateRequest<'_>,
 ) -> Result<(), DbError> {
-    let updated_at_raw = request.updated_at.to_rfc3339();
+    let updated_at_raw = crate::timestamps::rfc3339(request.updated_at);
     conn.execute(
         "INSERT INTO account_integration_sync_state
          (id, account_id, integration_id, last_started_at, last_completed_at, last_result, last_error, created_at, updated_at)
@@ -124,8 +124,8 @@ fn upsert_account_integration_sync_state_row(
             Ulid::new().to_string(),
             request.account_id.to_string(),
             request.integration_id.as_db_value(),
-            request.last_started_at.map(|value| value.to_rfc3339()),
-            request.last_completed_at.map(|value| value.to_rfc3339()),
+            request.last_started_at.map(crate::timestamps::rfc3339),
+            request.last_completed_at.map(crate::timestamps::rfc3339),
             request.last_result.map(AggregateSyncResult::as_db_value),
             request.last_error.map(SyncErrorMessage::as_str),
             updated_at_raw,
@@ -141,7 +141,7 @@ pub(crate) fn mark_account_integration_sync_started(
     user_id: UserId,
     account_id: DigitalAssetAccountId,
     integration_id: SyncIntegrationId,
-    started_at: DateTime<Utc>,
+    started_at: Timestamp,
 ) -> Result<AccountIntegrationSyncStart, DbError> {
     with_user_db_mut(user_id, |conn| {
         if !account_exists_for_integration_state(conn, account_id)? {
@@ -186,7 +186,7 @@ pub(crate) fn mark_account_integration_sync_started(
             })
             .transpose()?
             .unwrap_or(false);
-        let started_at_raw = started_at.to_rfc3339();
+        let started_at_raw = crate::timestamps::rfc3339(started_at);
         conn.execute(
             "INSERT INTO account_integration_sync_state
              (id, account_id, integration_id, last_started_at, last_completed_at, last_result, last_error, created_at, updated_at)
@@ -202,8 +202,8 @@ pub(crate) fn mark_account_integration_sync_started(
                 Option::<String>::None,
                 Option::<String>::None,
                 Option::<String>::None,
-                started_at.to_rfc3339(),
-                started_at.to_rfc3339(),
+                crate::timestamps::rfc3339(started_at),
+                crate::timestamps::rfc3339(started_at),
             ],
         )
         .map_err(|err| {
@@ -220,7 +220,7 @@ pub(crate) fn refresh_account_integration_sync_state(
     user_id: UserId,
     account_id: DigitalAssetAccountId,
     integration_id: SyncIntegrationId,
-    observed_at: DateTime<Utc>,
+    observed_at: Timestamp,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
         if !account_exists_for_integration_state(conn, account_id)? {
@@ -351,10 +351,10 @@ pub(crate) fn mark_address_sync_started(
     user_id: UserId,
     address_id: DigitalAssetAddressId,
     run_id: TransactionSyncRunId,
-    started_at: DateTime<Utc>,
+    started_at: Timestamp,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
-        let started_at = started_at.to_rfc3339();
+        let started_at = crate::timestamps::rfc3339(started_at);
         conn.execute(
             "INSERT INTO transaction_sync_state
              (id, scope, address_id, last_run_id, last_started_at, last_completed_at, last_result, last_error, last_tip_height, new_tx_count, updated_tx_count, created_at, updated_at)
@@ -395,7 +395,7 @@ pub(crate) fn persist_mempool_address_observation_success(
     observation: MempoolAddressObservationSuccess,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
-        let observed_at = observation.observed_at.to_rfc3339();
+        let observed_at = crate::timestamps::rfc3339(observation.observed_at);
         let reported_tx_count = observation.confirmed_tx_count.value();
         let (balance_hi, balance_lo) = observation
             .confirmed_balance
@@ -447,8 +447,8 @@ fn insert_address_sync_completion(
     conn: &rusqlite::Connection,
     completion: &AddressSyncCompletion,
 ) -> Result<(), DbError> {
-    let started_at = completion.started_at.to_rfc3339();
-    let completed_at = completion.completed_at.to_rfc3339();
+    let started_at = crate::timestamps::rfc3339(completion.started_at);
+    let completed_at = crate::timestamps::rfc3339(completion.completed_at);
     let (balance_hi, balance_lo) = completion
         .api_confirmed_balance
         .map(split_api_confirmed_balance)
@@ -491,8 +491,8 @@ pub(crate) fn mark_address_sync_completed_success(
 ) -> Result<(), DbError> {
     let completion = AddressSyncCompletion::from_success(success);
     with_user_db_mut(user_id, |conn| {
-        let started_at_raw = completion.started_at.to_rfc3339();
-        let completed_at_raw = completion.completed_at.to_rfc3339();
+        let started_at_raw = crate::timestamps::rfc3339(completion.started_at);
+        let completed_at_raw = crate::timestamps::rfc3339(completion.completed_at);
         let (balance_hi, balance_lo) = completion
             .api_confirmed_balance
             .map(split_api_confirmed_balance)
@@ -547,14 +547,14 @@ pub(crate) fn mark_address_sync_completed_failure(
     user_id: UserId,
     address_id: DigitalAssetAddressId,
     run_id: TransactionSyncRunId,
-    started_at: DateTime<Utc>,
-    failed_at: DateTime<Utc>,
+    started_at: Timestamp,
+    failed_at: Timestamp,
     error: &SyncErrorMessage,
     count_as_address_failure: bool,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
-        let started_at_raw = started_at.to_rfc3339();
-        let failed_at_raw = failed_at.to_rfc3339();
+        let started_at_raw = crate::timestamps::rfc3339(started_at);
+        let failed_at_raw = crate::timestamps::rfc3339(failed_at);
         let changed = conn
             .execute(
                 "UPDATE transaction_sync_state
@@ -625,7 +625,7 @@ pub(crate) fn update_address_mempool_backfill_cursor(
     cursor_txid: Option<&MempoolCursorTxid>,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
-        let updated_at = Utc::now().to_rfc3339();
+        let updated_at = crate::timestamps::rfc3339(Timestamp::now());
         let changed = conn
             .execute(
                 "UPDATE transaction_sync_state
@@ -662,7 +662,7 @@ pub(crate) fn begin_mempool_history_scan(
     start_run_id: SyncRunId,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
-        let updated_at = Utc::now().to_rfc3339();
+        let updated_at = crate::timestamps::rfc3339(Timestamp::now());
         let changed = conn
             .execute(
                 "UPDATE transaction_sync_state
@@ -699,7 +699,7 @@ pub(crate) fn commit_mempool_history_page_work(
                 "Failed to start mempool history page work transaction: {err}"
             ))
         })?;
-        let updated_at = Utc::now().to_rfc3339();
+        let updated_at = crate::timestamps::rfc3339(Timestamp::now());
 
         if let Some(frontier) = &update.hd_frontier {
             let next_address_id = frontier.next_address_id.map(|id| id.to_string());
@@ -800,7 +800,7 @@ pub(crate) fn publish_mempool_history_proof(
     proof: MempoolHistoryProof,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
-        let updated_at = Utc::now().to_rfc3339();
+        let updated_at = crate::timestamps::rfc3339(Timestamp::now());
         publish_mempool_history_proof_conn(conn, address_id, proof, &updated_at)
     })
 }
@@ -855,7 +855,7 @@ pub(crate) fn refresh_mempool_history_proof(
                    AND mempool_history_complete_tx_count = ?5",
                 params![
                     proof.complete_height.value(),
-                    Utc::now().to_rfc3339(),
+                    crate::timestamps::rfc3339(Timestamp::now()),
                     super::ADDRESS_SYNC_SCOPE,
                     address_id.to_string(),
                     i64::from(proof.confirmed_tx_count.value()),
@@ -875,7 +875,7 @@ pub(crate) fn publish_strict_mempool_history_proof(
     proof: MempoolHistoryProof,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
-        let updated_at = Utc::now().to_rfc3339();
+        let updated_at = crate::timestamps::rfc3339(Timestamp::now());
         publish_strict_mempool_history_proof_conn(
             conn,
             address_id,
@@ -954,8 +954,11 @@ pub(crate) fn invalidate_mempool_history_proof(
             account_ids: std::collections::HashSet::new(),
         };
         targets.account_ids.extend(account_id);
-        let changed =
-            invalidate_mempool_history_coverage_tx(&tx, &targets, &Utc::now().to_rfc3339())?;
+        let changed = invalidate_mempool_history_coverage_tx(
+            &tx,
+            &targets,
+            &crate::timestamps::rfc3339(Timestamp::now()),
+        )?;
         if changed == 0 {
             return Err(DbError::new(
                 "Failed to invalidate mempool history proof: sync state row missing",
@@ -1025,7 +1028,11 @@ pub(crate) fn invalidate_mempool_history_coverage(
                 "Failed to start mempool coverage invalidation transaction: {err}"
             ))
         })?;
-        invalidate_mempool_history_coverage_tx(&tx, targets, &Utc::now().to_rfc3339())?;
+        invalidate_mempool_history_coverage_tx(
+            &tx,
+            targets,
+            &crate::timestamps::rfc3339(Timestamp::now()),
+        )?;
         tx.commit().map_err(|err| {
             DbError::new(format!(
                 "Failed to commit mempool coverage invalidation transaction: {err}"
@@ -1069,7 +1076,11 @@ pub(crate) fn invalidate_mempool_account_history_coverage(
             address_ids,
             account_ids: std::collections::HashSet::from([account_id]),
         };
-        invalidate_mempool_history_coverage_tx(&tx, &targets, &Utc::now().to_rfc3339())?;
+        invalidate_mempool_history_coverage_tx(
+            &tx,
+            &targets,
+            &crate::timestamps::rfc3339(Timestamp::now()),
+        )?;
         tx.commit().map_err(|err| {
             DbError::new(format!(
                 "Failed to commit interrupted account invalidation transaction: {err}"
@@ -1085,7 +1096,7 @@ pub(crate) fn update_address_etherscan_backfill_cursor(
     end_block: Option<EthereumBlockNumber>,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
-        let updated_at = Utc::now().to_rfc3339();
+        let updated_at = crate::timestamps::rfc3339(Timestamp::now());
         let changed = conn
             .execute(
                 "UPDATE transaction_sync_state
@@ -1131,7 +1142,7 @@ pub(crate) fn commit_etherscan_transaction_tip(
                  WHERE scope = ?3 AND address_id = ?4",
                 params![
                     tip.value(),
-                    Utc::now().to_rfc3339(),
+                    crate::timestamps::rfc3339(Timestamp::now()),
                     super::ADDRESS_SYNC_SCOPE,
                     address_id.to_string(),
                 ],
@@ -1154,7 +1165,7 @@ pub(crate) fn update_address_etherscan_history_status(
     status: EtherscanHistoryStatus,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
-        let updated_at = Utc::now().to_rfc3339();
+        let updated_at = crate::timestamps::rfc3339(Timestamp::now());
         let checkpoint_version = (status == EtherscanHistoryStatus::Continuous).then_some(1_i64);
         let changed = conn
             .execute(
@@ -1194,7 +1205,7 @@ pub(crate) fn update_address_mempool_expected_tx_count(
     expected_tx_count: Option<TransactionCount>,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
-        let updated_at = Utc::now().to_rfc3339();
+        let updated_at = crate::timestamps::rfc3339(Timestamp::now());
         let expected_tx_count_raw = expected_tx_count.map(|value| i64::from(value.value()));
         let changed = conn
             .execute(
@@ -1232,10 +1243,10 @@ pub(crate) fn upsert_account_sync_state(
     gap_limit: u32,
     last_derived_external_index: Option<u32>,
     last_derived_internal_index: Option<u32>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
-        let now_raw = now.to_rfc3339();
+        let now_raw = crate::timestamps::rfc3339(now);
         conn.execute(
             "INSERT INTO account_sync_state
              (id, account_id, last_scanned_height, last_scanned_time, gap_limit, last_derived_external_index, last_derived_internal_index, created_at, updated_at)

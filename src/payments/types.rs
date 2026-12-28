@@ -1,7 +1,7 @@
 use super::account_allowances::AccountAllowances;
 #[cfg(feature = "server")]
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 #[cfg(feature = "server")]
 use rand::{RngExt, rand_core::UnwrapErr, rngs::SysRng};
 use serde::de::Error as _;
@@ -49,10 +49,10 @@ impl PaymentOrderId {
     }
 
     /// When the order was created, read from the ULID's timestamp.
-    pub(crate) fn created_at(self) -> Option<chrono::DateTime<chrono::Utc>> {
+    pub(crate) fn created_at(self) -> Option<jiff::Timestamp> {
         i64::try_from(self.0.timestamp_ms())
             .ok()
-            .and_then(chrono::DateTime::from_timestamp_millis)
+            .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
     }
 }
 
@@ -576,8 +576,8 @@ pub(crate) struct FeatureEntitlements {
     pub(crate) balance_assertions: bool,
     pub(crate) hledger_export: bool,
     pub(crate) exchange_rates_current: bool,
-    pub(crate) subscription_valid_until: Option<DateTime<Utc>>,
-    pub(crate) token_expires_at: Option<DateTime<Utc>>,
+    pub(crate) subscription_valid_until: Option<Timestamp>,
+    pub(crate) token_expires_at: Option<Timestamp>,
     pub(crate) source: EntitlementSource,
 }
 
@@ -598,8 +598,8 @@ impl FeatureEntitlements {
         tier: EntitlementTier,
         capability_schema_version: u16,
         capabilities: EntitlementCapabilities,
-        subscription_valid_until: Option<DateTime<Utc>>,
-        token_expires_at: Option<DateTime<Utc>>,
+        subscription_valid_until: Option<Timestamp>,
+        token_expires_at: Option<Timestamp>,
         source: EntitlementSource,
     ) -> Self {
         let schema_supported = matches!(
@@ -860,9 +860,9 @@ pub(crate) struct TokenClaims {
     pub(crate) capability_schema_version: u16,
     #[serde(default)]
     pub(crate) capabilities: EntitlementCapabilities,
-    pub(crate) subscription_valid_until: DateTime<Utc>,
-    pub(crate) token_expires_at: DateTime<Utc>,
-    pub(crate) issued_at: DateTime<Utc>,
+    pub(crate) subscription_valid_until: Timestamp,
+    pub(crate) token_expires_at: Timestamp,
+    pub(crate) issued_at: Timestamp,
 }
 
 pub(crate) fn payment_state_status_from_order(

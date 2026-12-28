@@ -5,7 +5,7 @@ use crate::db::error::DbError;
 use crate::db::user_db::with_user_db_mut;
 use crate::models::UserId;
 use crate::wallets::{DigitalAssetAddressId, Network};
-use chrono::Utc;
+use jiff::Timestamp;
 use rusqlite::params;
 
 #[test]
@@ -27,7 +27,7 @@ fn source_connection_reactivation_reuses_existing_identity() {
         let tx = conn.transaction().map_err(|err| {
             DbError::new(format!("Failed to start source deactivation tx: {err}"))
         })?;
-        deactivate_source_connection_for_address_tx(&tx, first_address_id, Utc::now())?;
+        deactivate_source_connection_for_address_tx(&tx, first_address_id, Timestamp::now())?;
         tx.execute(
             "DELETE FROM digital_asset_addresses WHERE id = ?1",
             params![first_address_id.to_string()],

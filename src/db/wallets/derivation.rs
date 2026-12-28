@@ -7,7 +7,7 @@ use crate::wallets::{
 };
 use bitcoin::bip32::{ChildNumber, Xpub};
 use bitcoin::secp256k1::Secp256k1;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use std::str::FromStr;
 
@@ -26,7 +26,7 @@ pub(crate) struct InitialHdAddressBootstrapRequest<'a> {
     pub(crate) address_scheme: AddressScheme,
     pub(crate) extended_pubkey: &'a str,
     pub(crate) gap_limit: u32,
-    pub(crate) now: DateTime<Utc>,
+    pub(crate) now: Timestamp,
 }
 
 pub(crate) fn bootstrap_initial_hd_account_addresses(
@@ -78,7 +78,7 @@ pub(crate) fn derive_next_derived_addresses_for_account(
     address_scheme: AddressScheme,
     derivation_change: u32,
     count: u32,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<Vec<GeneratedDerivedAddress>, DbError> {
     with_user_db_mut(user_id, |conn| {
         let tx = conn.transaction().map_err(|e| {
@@ -155,9 +155,9 @@ pub(super) fn ensure_account_sync_state_initialized(
     gap_limit: u32,
     last_derived_external_index: Option<u32>,
     last_derived_internal_index: Option<u32>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
-    let timestamp = now.to_rfc3339();
+    let timestamp = crate::timestamps::rfc3339(now);
     tx.execute(
         "INSERT INTO account_sync_state
          (id, account_id, last_scanned_height, last_scanned_time, gap_limit, last_derived_external_index, last_derived_internal_index, created_at, updated_at)
@@ -187,7 +187,7 @@ struct NextDerivedAddressesRequest<'a> {
     extended_pubkey: &'a str,
     derivation_change: u32,
     count: u32,
-    now: DateTime<Utc>,
+    now: Timestamp,
 }
 
 fn generate_next_derived_addresses(
@@ -258,13 +258,13 @@ pub(super) fn generate_derived_addresses_for_hd_key(
     derivation_change: u32,
     count: u32,
     start_index: u32,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<Vec<GeneratedDerivedAddress>, DbError> {
     if count == 0 {
         return Ok(Vec::new());
     }
 
-    let timestamp = now.to_rfc3339();
+    let timestamp = crate::timestamps::rfc3339(now);
     let mut generated = Vec::new();
     for offset in 0..count {
         let derivation_index = start_index

@@ -43,7 +43,7 @@ use crate::wallets::{
     Network, SyncedAssetId, ValidatedManualAssetUnitCode, ValidatedMasterFingerprint,
     WALLET_LABEL_MAX_LENGTH, WalletAccountId, WalletId,
 };
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{Timestamp, civil::Date};
 use std::str::FromStr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,8 +63,8 @@ pub(crate) struct ExportAccountRow {
     pub(crate) account_id: WalletAccountId,
     pub(crate) wallet_id: WalletId,
     pub(crate) boundary_mode: ExportAccountBoundaryMode,
-    pub(crate) created_at: DateTime<Utc>,
-    pub(crate) manual_admitted_at: Option<DateTime<Utc>>,
+    pub(crate) created_at: Timestamp,
+    pub(crate) manual_admitted_at: Option<Timestamp>,
     pub(crate) commodity: ExportCommodity,
     pub(crate) native_asset_id: Option<SyncedAssetId>,
     pub(crate) native_network: Option<Network>,
@@ -104,7 +104,7 @@ pub(crate) struct ExportAccountTransactionLedgerRow {
     pub(crate) status: ChainTransactionStatus,
     pub(crate) fee: Option<UnsignedAmount>,
     pub(crate) balance_delta: i128,
-    pub(crate) occurred_at: DateTime<Utc>,
+    pub(crate) occurred_at: Timestamp,
     pub(crate) block_height: Option<i64>,
     pub(crate) nonce: Option<i64>,
     pub(crate) min_transfer_index: Option<i64>,
@@ -115,7 +115,7 @@ pub(crate) struct ExportAccountTransactionLedgerRow {
 pub(crate) struct ExportManualAssetBalanceAssertionRow {
     pub(crate) account_id: WalletAccountId,
     pub(crate) assertion_id: ManualAssetBalanceAssertionId,
-    pub(crate) asserted_on: NaiveDate,
+    pub(crate) asserted_on: Date,
     pub(crate) asserted_balance: UnsignedAmount,
     pub(crate) note: Option<String>,
 }
@@ -134,7 +134,7 @@ pub(crate) struct ExportManualAssetBalanceAssertionRow {
 pub(crate) struct ExportNativeApiBalanceAssertionRow {
     pub(crate) account_id: WalletAccountId,
     pub(crate) assertion_id: String,
-    pub(crate) asserted_on: NaiveDate,
+    pub(crate) asserted_on: Date,
     pub(crate) asserted_balance: UnsignedAmount,
 }
 
@@ -151,7 +151,7 @@ pub(crate) struct ExportNativeApiBalanceAssertionRow {
 ))]
 struct NativeApiBalanceAssertionAggregate {
     asserted_balance: UnsignedAmount,
-    asserted_at: Option<DateTime<Utc>>,
+    asserted_at: Option<Timestamp>,
     address_count: u32,
     complete: bool,
 }
@@ -284,8 +284,8 @@ fn parse_optional_split_amount_if_present(
         .map_err(|err| DbError::new(format!("Invalid {field_name} split amount from DB: {err}")))
 }
 
-fn parse_asserted_on(raw: &str, field_name: &'static str) -> Result<NaiveDate, DbError> {
-    NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+fn parse_asserted_on(raw: &str, field_name: &'static str) -> Result<Date, DbError> {
+    Date::strptime("%Y-%m-%d", raw)
         .map_err(|err| DbError::new(format!("Invalid {field_name} in DB: {err}")))
 }
 
@@ -553,18 +553,14 @@ pub(crate) fn load_all_accounts_for_export(
             let primary_account_number =
                 parse_optional_primary_account_number(primary_derivation_account_raw)?;
             let boundary_mode = parse_export_account_boundary_mode(&boundary_mode_raw)?;
-            let created_at = DateTime::parse_from_rfc3339(&created_at_raw)
-                .map(|value| value.with_timezone(&Utc))
-                .map_err(|err| {
-                    DbError::new(format!("Invalid export account created_at in DB: {err}"))
-                })?;
+            let created_at = created_at_raw.parse::<Timestamp>().map_err(|err| {
+                DbError::new(format!("Invalid export account created_at in DB: {err}"))
+            })?;
             let manual_admitted_at = manual_admitted_at_raw
                 .map(|raw| {
-                    DateTime::parse_from_rfc3339(&raw)
-                        .map(|value| value.with_timezone(&Utc))
-                        .map_err(|err| {
-                            DbError::new(format!("Invalid manual admission in DB: {err}"))
-                        })
+                    raw.parse::<Timestamp>().map_err(|err| {
+                        DbError::new(format!("Invalid manual admission in DB: {err}"))
+                    })
                 })
                 .transpose()?;
             let (
@@ -1079,10 +1075,10 @@ pub(crate) fn load_all_native_api_balance_assertion_rows_for_export(
                     account_id,
                     assertion_id: format!(
                         "api-balance:{account_id}:{}:{}",
-                        asserted_at.to_rfc3339(),
+                        crate::timestamps::rfc3339(asserted_at),
                         aggregate.address_count
                     ),
-                    asserted_on: asserted_at.date_naive(),
+                    asserted_on: crate::timestamps::utc_date(asserted_at),
                     asserted_balance: aggregate.asserted_balance,
                 })
             })
@@ -1102,7 +1098,7 @@ mod tests {
     use crate::db::test_fixtures::{setup_test_user, unique_user_id};
     use crate::db::with_user_db_mut;
     use crate::wallets::IdentitySource;
-    use chrono::Utc;
+    use jiff::Timestamp;
     use rusqlite::params;
 
     #[test]
@@ -1206,7 +1202,7 @@ mod tests {
         setup_test_user(user_id);
         let wallet_id = WalletId::new();
         let account_id = WalletAccountId::new();
-        let now = Utc::now().to_rfc3339();
+        let now = crate::timestamps::rfc3339(Timestamp::now());
 
         with_user_db_mut(user_id, |conn| -> Result<(), DbError> {
             conn.execute(
@@ -1249,7 +1245,7 @@ mod tests {
         setup_test_user(user_id);
         let wallet_id = WalletId::new();
         let account_id = WalletAccountId::new();
-        let now = Utc::now().to_rfc3339();
+        let now = crate::timestamps::rfc3339(Timestamp::now());
 
         with_user_db_mut(user_id, |conn| -> Result<(), DbError> {
             conn.execute(
@@ -1302,7 +1298,7 @@ mod tests {
         setup_test_user(user_id);
         let wallet_id = WalletId::new();
         let account_id = WalletAccountId::new();
-        let now = Utc::now().to_rfc3339();
+        let now = crate::timestamps::rfc3339(Timestamp::now());
 
         with_user_db_mut(user_id, |conn| -> Result<(), DbError> {
             conn.execute(
@@ -1358,7 +1354,7 @@ mod tests {
         setup_test_user(user_id);
         let wallet_id = WalletId::new();
         let account_id = WalletAccountId::new();
-        let now = Utc::now().to_rfc3339();
+        let now = crate::timestamps::rfc3339(Timestamp::now());
 
         with_user_db_mut(user_id, |conn| -> Result<(), DbError> {
             conn.execute(
@@ -1399,7 +1395,7 @@ mod tests {
         setup_test_user(user_id);
         let wallet_id = WalletId::new();
         let account_id = WalletAccountId::new();
-        let now = Utc::now().to_rfc3339();
+        let now = crate::timestamps::rfc3339(Timestamp::now());
 
         with_user_db_mut(user_id, |conn| -> Result<(), DbError> {
             conn.execute(

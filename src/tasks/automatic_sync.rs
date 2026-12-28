@@ -1,7 +1,7 @@
 use crate::sync_control::SyncControlMode;
 use crate::transactions::{AccountSyncSnapshot, SyncIntegrationId, TransactionSyncScope};
 use crate::wallets::{DigitalAssetAccountId, DigitalAssetAddressId};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -249,10 +249,10 @@ pub(crate) fn should_enqueue_automatic_add_sync(sync_control_mode: SyncControlMo
     !is_automatic_sync_suppressed(sync_control_mode)
 }
 
-fn elapsed_since(now_utc: DateTime<Utc>, then_utc: DateTime<Utc>) -> Duration {
+fn elapsed_since(now_utc: Timestamp, then_utc: Timestamp) -> Duration {
     now_utc
-        .signed_duration_since(then_utc)
-        .to_std()
+        .duration_since(then_utc)
+        .try_into()
         .unwrap_or(Duration::ZERO)
 }
 
@@ -264,7 +264,7 @@ fn min_due_in(current: Option<Duration>, candidate: Duration) -> Option<Duration
 }
 
 pub(crate) fn summarize_automatic_sync_freshness(
-    now_utc: DateTime<Utc>,
+    now_utc: Timestamp,
     snapshots: &[AccountSyncSnapshot],
     pending_account_ids: &HashSet<DigitalAssetAccountId>,
 ) -> AutomaticSyncFreshnessSummary {
@@ -341,11 +341,10 @@ pub(crate) fn summarize_automatic_sync_freshness(
 mod tests {
     use super::*;
     use crate::transactions::{AccountSyncResult, AddressCount, ConsecutiveFailureCount};
-    use chrono::TimeZone;
 
     fn make_snapshot(
         integration_id: Option<SyncIntegrationId>,
-        last_success_at: Option<DateTime<Utc>>,
+        last_success_at: Option<Timestamp>,
         addresses_never_synced: u32,
         addresses_in_progress: u32,
     ) -> AccountSyncSnapshot {
@@ -396,9 +395,8 @@ mod tests {
 
     #[test]
     fn summarize_automatic_sync_freshness_marks_never_synced_work_as_urgent() {
-        let now = Utc
-            .with_ymd_and_hms(2026, 3, 14, 12, 0, 0)
-            .single()
+        let now = "2026-03-14T12:00:00Z"
+            .parse::<Timestamp>()
             .expect("test time should be valid");
         let snapshots = vec![make_snapshot(
             Some(SyncIntegrationId::Etherscan),
@@ -423,21 +421,17 @@ mod tests {
 
     #[test]
     fn summarize_automatic_sync_freshness_uses_warm_and_cold_thresholds() {
-        let now = Utc
-            .with_ymd_and_hms(2026, 3, 14, 12, 0, 0)
-            .single()
+        let now = "2026-03-14T12:00:00Z"
+            .parse::<Timestamp>()
             .expect("test time should be valid");
-        let fresh_at = Utc
-            .with_ymd_and_hms(2026, 3, 14, 11, 50, 0)
-            .single()
+        let fresh_at = "2026-03-14T11:50:00Z"
+            .parse::<Timestamp>()
             .expect("test time should be valid");
-        let warm_stale_at = Utc
-            .with_ymd_and_hms(2026, 3, 14, 11, 40, 0)
-            .single()
+        let warm_stale_at = "2026-03-14T11:40:00Z"
+            .parse::<Timestamp>()
             .expect("test time should be valid");
-        let cold_stale_at = Utc
-            .with_ymd_and_hms(2026, 3, 14, 10, 30, 0)
-            .single()
+        let cold_stale_at = "2026-03-14T10:30:00Z"
+            .parse::<Timestamp>()
             .expect("test time should be valid");
 
         let snapshots = vec![
@@ -461,9 +455,8 @@ mod tests {
 
     #[test]
     fn summarize_automatic_sync_freshness_treats_pending_accounts_as_urgent() {
-        let now = Utc
-            .with_ymd_and_hms(2026, 3, 14, 12, 0, 0)
-            .single()
+        let now = "2026-03-14T12:00:00Z"
+            .parse::<Timestamp>()
             .expect("test time should be valid");
         let snapshot = make_snapshot(Some(SyncIntegrationId::Mempool), Some(now), 0, 0);
         let pending_accounts = HashSet::from([snapshot.account_id]);
@@ -476,9 +469,8 @@ mod tests {
 
     #[test]
     fn summarize_automatic_sync_freshness_treats_failed_addresses_as_urgent() {
-        let now = Utc
-            .with_ymd_and_hms(2026, 3, 14, 12, 0, 0)
-            .single()
+        let now = "2026-03-14T12:00:00Z"
+            .parse::<Timestamp>()
             .expect("test time should be valid");
         let mut snapshot = make_snapshot(Some(SyncIntegrationId::Mempool), Some(now), 0, 0);
         snapshot.addresses_failed = AddressCount::from_u32(1);

@@ -194,12 +194,20 @@ impl RawSaveEtherscanApiKeyInput {
 }
 
 #[cfg(all(feature = "server", not(test)))]
-fn map_etherscan_validation_error(error: EtherscanError) -> SettingsError {
+fn map_etherscan_validation_error(user_id: UserId, error: EtherscanError) -> SettingsError {
+    let (failure_kind, http_status) = match &error {
+        EtherscanError::Http { .. } => ("transport", None),
+        EtherscanError::UpstreamStatus { status, .. } => ("upstream_status", Some(*status)),
+        EtherscanError::Deserialize { .. } => ("invalid_response", None),
+        EtherscanError::ApiError { http_status, .. } => ("api_error", Some(*http_status)),
+    };
+    tracing::warn!(provider = "etherscan", operation = "validate_api_key", %user_id,
+        failure_kind, http_status, "could not validate Etherscan API key");
     match error {
         EtherscanError::Deserialize { .. } | EtherscanError::ApiError { .. } => {
             SettingsError::bad_request("Failed to validate Etherscan API key")
         }
-        other => internal_error("validate_etherscan_api_key", other),
+        _ => SettingsError::internal(),
     }
 }
 
@@ -230,7 +238,7 @@ fn validate_etherscan_api_key(
                 .configure(|builder| builder.timeout(std::time::Duration::from_secs(15)))
                 .redact_query_params(&["apikey"])
                 .build()
-                .map_err(|err| internal_error("build_etherscan_http_client", err))?;
+                .map_err(|_| internal_error("build_etherscan_http_client", "client_setup"))?;
         let client = EtherscanClient::new(
             http_client,
             api_key.as_str(),
@@ -239,7 +247,7 @@ fn validate_etherscan_api_key(
         );
         let _ = client
             .fetch_block_number()
-            .map_err(map_etherscan_validation_error)?;
+            .map_err(|error| map_etherscan_validation_error(user_id, error))?;
         Ok(())
     }
 }
@@ -699,19 +707,9 @@ pub(crate) async fn save_etherscan_api_key_for_user(
         // validate_etherscan_api_key builds a reqwest::blocking client, which
         // spins up (and drops) its own tokio runtime. That panics if called
         // directly from an async handler, so run it on a blocking thread.
-        let validation_result =
-            tokio::task::spawn_blocking(move || validate_etherscan_api_key(user_id, &candidate))
-                .await
-                .map_err(|err| internal_error("validate_etherscan_api_key_join", err))?;
-
-        if let Err(error) = validation_result {
-            tracing::error!(
-                user_id = %user_id,
-                error = %error,
-                "settings: save_etherscan_api_key validation failed"
-            );
-            return Err(error);
-        }
+        tokio::task::spawn_blocking(move || validate_etherscan_api_key(user_id, &candidate))
+            .await
+            .map_err(|_| internal_error("validate_etherscan_api_key_join", "worker_join"))??;
     }
 
     db_save_etherscan_api_key(user_id, validated.api_key.as_ref())

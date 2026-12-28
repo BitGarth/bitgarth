@@ -9,7 +9,7 @@ use super::xpub::{RawExtendedPubkey, RawMasterFingerprint, TrezorDeviceId, Trezo
 use crate::asset_views::ManualAssetInstanceIdView;
 use crate::backend::{AccountCreationStateView, AccountLimitNoticeView, AccountStateView};
 use crate::models::CurrencyCode;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::balance_reliability::BalanceReliability;
@@ -253,7 +253,7 @@ pub(crate) struct GetAccountAddressesRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct AccountAddressSyncStatusResponse {
     pub status: crate::transactions::AccountAddressSyncStatus,
-    pub last_completed_at: Option<DateTime<Utc>>,
+    pub last_completed_at: Option<Timestamp>,
     pub last_error: Option<crate::transactions::SyncErrorMessage>,
 }
 

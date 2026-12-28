@@ -218,6 +218,17 @@ def main():
 
     with tempfile.TemporaryDirectory() as data:
         with healthy_server(binary, package, child_environment(data)) as (client, base_url):
+            if args.expected_version:
+                short_sha = subprocess.check_output(
+                    ["git", "rev-parse", "--short", "HEAD"],
+                    cwd=Path(__file__).resolve().parent, text=True,
+                ).strip()
+                expected_build = f"{args.expected_version.removeprefix('v')}-{short_sha}"
+                with client.open(base_url + "/api/v1/build", timeout=10) as response:
+                    actual_build = response.read().decode("utf-8")
+                assert actual_build == expected_build, (
+                    f"/api/v1/build returned {actual_build!r}, expected {expected_build!r}"
+                )
             with client.open(base_url + "/", timeout=10) as response:
                 assert response.status == 200
                 assert b"<script" in response.read(), "HTML has no browser initialization"

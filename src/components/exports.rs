@@ -14,6 +14,8 @@ use crate::components::form_helpers::{
     begin_submit, finish_submit, is_form_field_error, primary_field_or_fallback,
 };
 use crate::hooks::handle_session_expired;
+use crate::models::{DateTimeFormat, UserTimezone};
+use crate::timezone::format_timestamp;
 use crate::{AuthState, AuthStatus, BannerState, Route};
 use dioxus::document::eval;
 use dioxus::prelude::*;
@@ -267,7 +269,11 @@ fn describe_wallet_data_import_api_key_notice(api_keys_count: u32) -> String {
     )
 }
 
-fn premium_transfer_result_text(result: &PremiumTransferResultView) -> String {
+fn premium_transfer_result_text(
+    result: &PremiumTransferResultView,
+    timezone: UserTimezone,
+    format: DateTimeFormat,
+) -> String {
     let fallback = match result.status {
         PremiumTransferStatusView::Active => "Subscription moved to this local user.".to_string(),
         PremiumTransferStatusView::RetryableFailure => {
@@ -279,10 +285,16 @@ fn premium_transfer_result_text(result: &PremiumTransferResultView) -> String {
     };
     let mut text = result.message.clone().unwrap_or(fallback);
     if let Some(paid_through) = result.paid_through {
-        text.push_str(&format!(" Paid through {paid_through}."));
+        text.push_str(&format!(
+            " Paid through {}.",
+            format_timestamp(&paid_through, timezone, format)
+        ));
     }
     if let Some(offline_access_until) = result.offline_access_until {
-        text.push_str(&format!(" Offline access until {offline_access_until}."));
+        text.push_str(&format!(
+            " Offline access until {}.",
+            format_timestamp(&offline_access_until, timezone, format)
+        ));
     }
     text
 }
@@ -653,6 +665,53 @@ pub fn HledgerExport() -> Element {
 
             SectionHead {
                 num: "01".to_string(),
+                title: "Plain text, kept plain".to_string(),
+                emphasis: Some("kept plain".to_string()),
+            }
+            div { class: "card",
+                div { class: "card-body",
+                    p {
+                        "The "
+                        a {
+                            href: "https://hledger.org",
+                            target: "_blank",
+                            rel: "noopener noreferrer",
+                            "hledger"
+                        }
+                        " and "
+                        a {
+                            href: "https://ledger-cli.org",
+                            target: "_blank",
+                            rel: "noopener noreferrer",
+                            "ledger-cli"
+                        }
+                        " tools use a plain-text, double-entry bookkeeping format. "
+                        "Each transaction records both sides of a money movement, so balances stay auditable and errors are easy to spot."
+                    }
+                    p { class: "mt-sm",
+                        "The files are human-readable — open and edit them in any text editor. "
+                        "The format works well for tracking capital gains, cost basis, and preparing data for tax reporting."
+                    }
+                    div { class: "code-card", "data-label": "journal",
+                        pre {
+                            "2026-04-18 * Received BTC\n"
+                            "    assets:MyUser:MyWallet:BitcoinAccount1     "
+                            span { class: "tok-img", "0.3 BTC = 0.3 BTC" }
+                            "\n    income:unknown                            "
+                            span { class: "tok-img", "-0.3 BTC" }
+                            "\n\n"
+                            "2026-04-21 * Sent BTC\n"
+                            "    assets:MyUser:MyWallet:BitcoinAccount1    "
+                            span { class: "tok-img", "-0.1 BTC = 0.2 BTC" }
+                            "\n    expenses:unknown                           "
+                            span { class: "tok-img", "0.1 BTC" }
+                        }
+                    }
+                }
+            }
+
+            SectionHead {
+                num: "02".to_string(),
                 title: "Download your journal".to_string(),
                 emphasis: Some("your journal".to_string()),
             }
@@ -756,8 +815,9 @@ pub fn HledgerExport() -> Element {
                     }
                 }
             }
+
             SectionHead {
-                num: "02".to_string(),
+                num: "03".to_string(),
                 title: "Account names".to_string(),
                 emphasis: Some("names".to_string()),
             }
@@ -823,59 +883,13 @@ pub fn HledgerExport() -> Element {
                 }
             }
 
-            SectionHead {
-                num: "03".to_string(),
-                title: "Plain text, kept plain".to_string(),
-                emphasis: Some("kept plain".to_string()),
-            }
-            div { class: "card",
-                div { class: "card-body",
-                    p {
-                        "The "
-                        a {
-                            href: "https://hledger.org",
-                            target: "_blank",
-                            rel: "noopener noreferrer",
-                            "hledger"
-                        }
-                        " and "
-                        a {
-                            href: "https://ledger-cli.org",
-                            target: "_blank",
-                            rel: "noopener noreferrer",
-                            "ledger-cli"
-                        }
-                        " tools use a plain-text, double-entry bookkeeping format. "
-                        "Each transaction records both sides of a money movement, so balances stay auditable and errors are easy to spot."
-                    }
-                    p { class: "mt-sm",
-                        "The files are human-readable — open and edit them in any text editor. "
-                        "The format works well for tracking capital gains, cost basis, and preparing data for tax reporting."
-                    }
-                    div { class: "code-card", "data-label": "journal",
-                        pre {
-                            "2026-04-18 * Received BTC\n"
-                            "    assets:MyUser:MyWallet:BitcoinAccount1     "
-                            span { class: "tok-img", "0.3 BTC = 0.3 BTC" }
-                            "\n    income:unknown                            "
-                            span { class: "tok-img", "-0.3 BTC" }
-                            "\n\n"
-                            "2026-04-21 * Sent BTC\n"
-                            "    assets:MyUser:MyWallet:BitcoinAccount1    "
-                            span { class: "tok-img", "-0.1 BTC = 0.2 BTC" }
-                            "\n    expenses:unknown                           "
-                            span { class: "tok-img", "0.1 BTC" }
-                        }
-                    }
-                }
-            }
-
         }
     }
 }
 
 #[component]
 pub fn WalletDataExport() -> Element {
+    let settings = use_context::<crate::settings::SettingsState>();
     let auth_state = use_context::<AuthState>();
     let banner_state = use_context::<BannerState>();
 
@@ -1443,7 +1457,7 @@ pub fn WalletDataExport() -> Element {
                         p {
                             class: "mt-md",
                             "data-testid": "wallet-data-subscription-transfer-result",
-                            "{premium_transfer_result_text(&result)}"
+                            {premium_transfer_result_text(&result, (settings.timezone)(), (settings.date_time_format)())}
                         }
                     }
                 }

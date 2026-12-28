@@ -5,7 +5,7 @@ use crate::db::error::DbError;
 use crate::db::user_db::with_user_db;
 use crate::models::UserId;
 use crate::wallets::{DigitalAssetAddressId, Network, SyncedAssetId};
-use chrono::{TimeZone, Utc};
+use jiff::Timestamp;
 
 #[test]
 fn record_raw_parse_attempt_rejects_success_rows_and_persists_failures() {
@@ -23,7 +23,7 @@ fn record_raw_parse_attempt_rejects_success_rows_and_persists_failures() {
             asset_id: SyncedAssetId::Bitcoin,
             network: Network::Mainnet,
             trigger_kind: SyncRunTriggerKind::Manual,
-            started_at: Utc::now(),
+            started_at: Timestamp::now(),
             summary_json: None,
         },
     )
@@ -31,10 +31,8 @@ fn record_raw_parse_attempt_rejects_success_rows_and_persists_failures() {
     let parser_version = ParserVersion::parse("mempool-v1").expect("parser version");
     let txid = sample_txid("0a");
     let raw_version_id = RawMempoolTransactionVersionId::new();
-    let failure_attempted_at = chrono::Utc
-        .timestamp_opt(1_700_000_001, 0)
-        .single()
-        .expect("valid timestamp");
+    let failure_attempted_at =
+        jiff::Timestamp::from_second(1_700_000_001).expect("valid timestamp");
 
     let missing_error = record_raw_parse_attempt(
         user_id,

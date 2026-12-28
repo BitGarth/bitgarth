@@ -3,14 +3,14 @@ use super::user_db::with_user_db;
 use crate::models::UserId;
 use crate::payments::types::EntitlementTier;
 use crate::wallets::{DigitalAssetAccountId, DigitalAssetAddressId};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::OptionalExtension;
 use std::str::FromStr;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AccountSyncSlotRecord {
     pub(crate) account_id: DigitalAssetAccountId,
-    pub(crate) selected_at: DateTime<Utc>,
+    pub(crate) selected_at: Timestamp,
     pub(crate) selected_under_tier: EntitlementTier,
 }
 
@@ -72,7 +72,7 @@ fn query_account_sync_slots(
             account_id: DigitalAssetAccountId::from_str(&account_id_raw)
                 .map_err(|err| DbError::new(format!("Invalid sync slot account_id: {err}")))?,
             selected_at: selected_at_raw
-                .parse::<DateTime<Utc>>()
+                .parse::<Timestamp>()
                 .map_err(|err| DbError::new(format!("Invalid sync slot selected_at: {err}")))?,
             selected_under_tier: EntitlementTier::from_str(&selected_under_tier_raw).map_err(
                 |err| DbError::new(format!("Invalid sync slot selected_under_tier: {err}")),

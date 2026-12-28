@@ -17,8 +17,8 @@ use aes_gcm::{
 };
 use argon2::{Algorithm, Argon2, Params, ParamsBuilder, Version};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
-use chrono::{DateTime, Utc};
 use hkdf::Hkdf;
+use jiff::Timestamp;
 use rand::{RngExt, rand_core::UnwrapErr, rngs::SysRng};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -179,7 +179,7 @@ pub(crate) enum KekId {
 pub(crate) struct WrappedDek {
     pub(crate) wrap_id: WrapId,
     pub(crate) kek_id: KekId,
-    pub(crate) created_at: DateTime<Utc>,
+    pub(crate) created_at: Timestamp,
     pub(crate) salt: String,
     pub(crate) nonce: String,
     pub(crate) ciphertext: String,
@@ -197,7 +197,7 @@ impl WrappedDek {
         Ok(Self {
             wrap_id: WrapId::new(),
             kek_id: KekId::Password,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             salt: BASE64.encode(salt),
             nonce: BASE64.encode(nonce),
             ciphertext: BASE64.encode(ciphertext),

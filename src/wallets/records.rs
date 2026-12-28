@@ -6,7 +6,7 @@ use super::primitives::{
 };
 use super::xpub::{ValidatedExtendedPubkey, ValidatedMasterFingerprint};
 use crate::account_model::AccountModel;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -14,10 +14,10 @@ pub(crate) struct WalletSummary {
     pub id: WalletId,
     pub master_fingerprint: Option<ValidatedMasterFingerprint>,
     pub identity_source: IdentitySource,
-    pub verified_at: Option<DateTime<Utc>>,
+    pub verified_at: Option<Timestamp>,
     pub label: Label,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -29,8 +29,8 @@ pub(crate) struct WalletAccessorSummary {
     pub device_model: Option<String>,
     pub accessor_version: Option<String>,
     pub firmware_version: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43,8 +43,8 @@ pub(crate) struct AccountWithHdKeys {
     pub label: Label,
     pub hd_keys: Vec<HdKeyRecord>,
     pub addresses: Vec<DigitalAssetAddressRecord>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 impl AccountWithHdKeys {
@@ -65,8 +65,8 @@ pub(crate) struct HdKeyRecord {
     pub address_scheme: AddressScheme,
     pub extended_pubkey: ValidatedExtendedPubkey,
     pub derivation_path: DerivationPath,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79,8 +79,8 @@ pub(crate) struct DigitalAssetAddressRecord {
     pub derivation_change: Option<u32>,
     pub derivation_index: Option<u32>,
     pub source_type: AddressSourceType,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 impl DigitalAssetAddressRecord {

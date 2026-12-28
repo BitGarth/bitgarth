@@ -1,6 +1,6 @@
 pub(crate) use crate::account_mode::NativeAccountMode;
 use crate::wallets::{DigitalAssetAccountId, WalletAccountId};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::collections::HashMap;
 
 use crate::payments::account_allowances::AccountAllowances;
@@ -17,7 +17,7 @@ pub(crate) enum SupportedAccountKind {
 pub(crate) struct SupportedAccountLimitRecord {
     pub(crate) account_id: WalletAccountId,
     pub(crate) kind: SupportedAccountKind,
-    pub(crate) created_at: DateTime<Utc>,
+    pub(crate) created_at: Timestamp,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -30,7 +30,7 @@ pub(crate) enum AccountActivationState {
 #[derive(Clone, Debug)]
 pub(crate) struct NativeAccountModeRecord {
     pub(crate) account_id: DigitalAssetAccountId,
-    pub(crate) admitted_at: DateTime<Utc>,
+    pub(crate) admitted_at: Timestamp,
     pub(crate) supports_balance_sync: bool,
     pub(crate) supports_transaction_sync: bool,
 }
@@ -125,21 +125,22 @@ pub(crate) fn native_account_sync_eligible(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{TimeZone, Utc};
     use std::str::FromStr;
 
     fn account_id(value: &str) -> WalletAccountId {
         WalletAccountId::from_str(value).expect("valid account id")
     }
 
-    fn created_at(hour: u32) -> chrono::DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 6, 18, hour, 0, 0).unwrap()
+    fn created_at(hour: i8) -> jiff::Timestamp {
+        jiff::tz::Offset::UTC
+            .to_timestamp(jiff::civil::datetime(2026, 6, 18, hour, 0, 0, 0))
+            .unwrap()
     }
 
     fn record(
         account_id: WalletAccountId,
         kind: SupportedAccountKind,
-        created_at: chrono::DateTime<Utc>,
+        created_at: jiff::Timestamp,
     ) -> SupportedAccountLimitRecord {
         SupportedAccountLimitRecord {
             account_id,
@@ -312,7 +313,7 @@ mod tests {
             .enumerate()
             .map(|(index, id)| NativeAccountModeRecord {
                 account_id: *id,
-                admitted_at: created_at(0) + chrono::Duration::microseconds(index as i64),
+                admitted_at: created_at(0) + jiff::SignedDuration::from_micros(index as i64),
                 supports_balance_sync: true,
                 supports_transaction_sync: true,
             })
@@ -348,7 +349,7 @@ mod tests {
             .enumerate()
             .map(|(index, id)| NativeAccountModeRecord {
                 account_id: *id,
-                admitted_at: created_at(0) + chrono::Duration::microseconds(index as i64),
+                admitted_at: created_at(0) + jiff::SignedDuration::from_micros(index as i64),
                 supports_balance_sync: index != 0,
                 supports_transaction_sync: index != 0,
             })

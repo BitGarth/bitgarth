@@ -28,7 +28,7 @@ use super::requests::{
     ValidateXpubRequest,
 };
 #[cfg(feature = "server")]
-use chrono::{NaiveDate, Utc};
+use jiff::civil::Date;
 
 #[cfg(feature = "server")]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,7 +160,7 @@ pub(crate) struct ValidatedGetAccountTransactionsRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ValidatedAddManualAssetBalanceAssertionRequest {
     pub account_id: WalletAccountId,
-    pub asserted_on: NaiveDate,
+    pub asserted_on: Date,
     pub balance: ValidatedManualAssetBalanceLiteral,
     pub note: Option<ValidatedManualAssetAssertionNote>,
 }
@@ -170,7 +170,7 @@ pub(crate) struct ValidatedAddManualAssetBalanceAssertionRequest {
 pub(crate) struct ValidatedUpdateManualAssetBalanceAssertionRequest {
     pub assertion_id: super::manual_assets::ManualAssetBalanceAssertionId,
     pub account_id: super::primitives::WalletAccountId,
-    pub asserted_on: NaiveDate,
+    pub asserted_on: Date,
     pub balance: ValidatedManualAssetBalanceLiteral,
     pub note: Option<ValidatedManualAssetAssertionNote>,
 }
@@ -179,8 +179,8 @@ pub(crate) struct ValidatedUpdateManualAssetBalanceAssertionRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TransactionFilters {
     pub status: Vec<crate::transactions::ChainTransactionStatus>,
-    pub from_date: Option<chrono::DateTime<chrono::Utc>>,
-    pub to_date: Option<chrono::DateTime<chrono::Utc>>,
+    pub from_date: Option<jiff::Timestamp>,
+    pub to_date: Option<jiff::Timestamp>,
 }
 
 #[cfg(feature = "server")]
@@ -714,11 +714,11 @@ fn validate_manual_asset_assertion_fields(
     asserted_on: ReportDateParam,
     balance: RawManualAssetBalance,
     note: Option<RawManualAssetAssertionNote>,
-    today: NaiveDate,
+    today: Date,
     decimal_precision: u8,
 ) -> Result<
     (
-        NaiveDate,
+        Date,
         ValidatedManualAssetBalanceLiteral,
         Option<ValidatedManualAssetAssertionNote>,
     ),
@@ -782,16 +782,9 @@ fn validate_manual_asset_assertion_fields(
 
 #[cfg(feature = "server")]
 impl super::manual_assets::AddManualAssetBalanceAssertionRequest {
-    pub(crate) fn try_into_validated(
-        self,
-        decimal_precision: u8,
-    ) -> Result<ValidatedAddManualAssetBalanceAssertionRequest, FieldErrors> {
-        self.try_into_validated_at(Utc::now().date_naive(), decimal_precision)
-    }
-
     pub(crate) fn try_into_validated_at(
         self,
-        today: NaiveDate,
+        today: Date,
         decimal_precision: u8,
     ) -> Result<ValidatedAddManualAssetBalanceAssertionRequest, FieldErrors> {
         let (asserted_on, balance, note) = validate_manual_asset_assertion_fields(
@@ -812,16 +805,9 @@ impl super::manual_assets::AddManualAssetBalanceAssertionRequest {
 
 #[cfg(feature = "server")]
 impl super::manual_assets::UpdateManualAssetBalanceAssertionRequest {
-    pub(crate) fn try_into_validated(
-        self,
-        decimal_precision: u8,
-    ) -> Result<ValidatedUpdateManualAssetBalanceAssertionRequest, FieldErrors> {
-        self.try_into_validated_at(Utc::now().date_naive(), decimal_precision)
-    }
-
     pub(crate) fn try_into_validated_at(
         self,
-        today: NaiveDate,
+        today: Date,
         decimal_precision: u8,
     ) -> Result<ValidatedUpdateManualAssetBalanceAssertionRequest, FieldErrors> {
         let (asserted_on, balance, note) = validate_manual_asset_assertion_fields(
@@ -1007,8 +993,7 @@ fn parse_raw_filters(raw: Option<&str>) -> Result<TransactionFilters, FieldError
         .as_deref()
         .filter(|s| !s.is_empty())
         .and_then(|s| {
-            chrono::DateTime::parse_from_rfc3339(s)
-                .map(|d| d.with_timezone(&chrono::Utc))
+            s.parse::<jiff::Timestamp>()
                 .map_err(|_| {
                     errors.add(
                         "filters.from_date",
@@ -1023,8 +1008,7 @@ fn parse_raw_filters(raw: Option<&str>) -> Result<TransactionFilters, FieldError
         .as_deref()
         .filter(|s| !s.is_empty())
         .and_then(|s| {
-            chrono::DateTime::parse_from_rfc3339(s)
-                .map(|d| d.with_timezone(&chrono::Utc))
+            s.parse::<jiff::Timestamp>()
                 .map_err(|_| {
                     errors.add(
                         "filters.to_date",
@@ -1831,9 +1815,9 @@ mod tests {
         use super::super::labels::ManualAssetDisplayScale;
         #[cfg(feature = "server")]
         use crate::amounts::UnsignedAmount;
-        use chrono::NaiveDate;
+        use jiff::civil::Date;
 
-        let today = NaiveDate::from_ymd_opt(2026, 4, 2).expect("valid date");
+        let today = Date::new(2026, 4, 2).expect("valid date");
         let request = AddManualAssetBalanceAssertionRequest {
             account_id: WalletAccountId::new(),
             asserted_on: ReportDateParam::from_naive_date(today),
@@ -1865,13 +1849,13 @@ mod tests {
     #[cfg(feature = "server")]
     #[test]
     fn test_add_manual_asset_balance_assertion_request_rejects_future_date_and_scale_overflow() {
-        use chrono::NaiveDate;
+        use jiff::civil::Date;
 
-        let today = NaiveDate::from_ymd_opt(2026, 4, 2).expect("valid date");
+        let today = Date::new(2026, 4, 2).expect("valid date");
         let request = AddManualAssetBalanceAssertionRequest {
             account_id: WalletAccountId::new(),
             asserted_on: ReportDateParam::from_naive_date(
-                NaiveDate::from_ymd_opt(2026, 4, 3).expect("valid future date"),
+                Date::new(2026, 4, 3).expect("valid future date"),
             ),
             balance: RawManualAssetBalance::new("1.1234567890123456789".to_string()),
             note: None,
@@ -1887,9 +1871,9 @@ mod tests {
     #[cfg(feature = "server")]
     #[test]
     fn test_add_manual_asset_balance_assertion_request_accepts_more_than_eight_fractional_digits() {
-        use chrono::NaiveDate;
+        use jiff::civil::Date;
 
-        let today = NaiveDate::from_ymd_opt(2026, 4, 2).expect("valid date");
+        let today = Date::new(2026, 4, 2).expect("valid date");
         let request = AddManualAssetBalanceAssertionRequest {
             account_id: WalletAccountId::new(),
             asserted_on: ReportDateParam::from_naive_date(today),
@@ -1908,9 +1892,9 @@ mod tests {
     #[cfg(feature = "server")]
     #[test]
     fn test_add_manual_asset_assertion_rejects_precision_exceeding_decimal_precision() {
-        use chrono::NaiveDate;
+        use jiff::civil::Date;
 
-        let today = NaiveDate::from_ymd_opt(2026, 4, 2).unwrap();
+        let today = Date::new(2026, 4, 2).unwrap();
         let request = AddManualAssetBalanceAssertionRequest {
             account_id: WalletAccountId::new(),
             asserted_on: ReportDateParam::from_naive_date(today),
@@ -1930,9 +1914,9 @@ mod tests {
     #[cfg(feature = "server")]
     #[test]
     fn test_add_manual_asset_assertion_accepts_precision_at_decimal_precision() {
-        use chrono::NaiveDate;
+        use jiff::civil::Date;
 
-        let today = NaiveDate::from_ymd_opt(2026, 4, 2).unwrap();
+        let today = Date::new(2026, 4, 2).unwrap();
         let request = AddManualAssetBalanceAssertionRequest {
             account_id: WalletAccountId::new(),
             asserted_on: ReportDateParam::from_naive_date(today),

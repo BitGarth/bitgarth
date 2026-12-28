@@ -15,8 +15,8 @@ use axum::extract::{Path, Query};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
-use chrono::{DateTime, Utc};
 use dioxus::server::FullstackState;
+use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -176,8 +176,8 @@ struct MeResponse {
 struct ClientIdentity {
     name: String,
     permission: &'static str,
-    created_at: DateTime<Utc>,
-    expires_at: Option<DateTime<Utc>>,
+    created_at: Timestamp,
+    expires_at: Option<Timestamp>,
 }
 
 async fn me(headers: HeaderMap) -> Response {
@@ -238,7 +238,7 @@ async fn revoke_self(headers: HeaderMap) -> Response {
     else {
         return api_error(ApiErrorEnvelope::internal());
     };
-    if crate::db::revoke_client_capability(user_id, capability_id, Utc::now()).is_err()
+    if crate::db::revoke_client_capability(user_id, capability_id, Timestamp::now()).is_err()
         || shutdown.drain().await.is_err()
     {
         return api_error(ApiErrorEnvelope::internal());
@@ -355,7 +355,7 @@ fn report_timezone(
         .map_err(|_| ApiErrorEnvelope::internal())?
         .timezone;
     Ok(ReportTimezoneParam(
-        saved.unwrap_or(UserTimezone(chrono_tz::Tz::UTC)),
+        saved.unwrap_or(crate::models::UserTimezone::UTC),
     ))
 }
 
@@ -802,8 +802,8 @@ fn parse_setting_change(
         }
         "timezone" => {
             let name = required_text(&value)?;
-            name.parse::<chrono_tz::Tz>()
-                .map(|tz| SettingChange::Timezone(UserTimezone(tz)))
+            name.parse::<crate::models::UserTimezone>()
+                .map(SettingChange::Timezone)
                 .map_err(|_| {
                     validation(
                         "value",
@@ -977,8 +977,8 @@ async fn price_history(
 struct OverridesQuery {
     asset: String,
     currency: CurrencyCode,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
+    from: Timestamp,
+    to: Timestamp,
 }
 
 async fn list_price_overrides(

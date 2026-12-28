@@ -101,14 +101,14 @@ pub(crate) enum Lane {
 
 pub(crate) fn due_pair(
     conn: &Connection,
-    now: chrono::DateTime<chrono::Utc>,
-) -> rusqlite::Result<Option<(SharedPricePair, Lane, Option<chrono::NaiveDate>)>> {
+    now: jiff::Timestamp,
+) -> rusqlite::Result<Option<(SharedPricePair, Lane, Option<jiff::civil::Date>)>> {
     use rusqlite::OptionalExtension;
     conn.query_row(
         "SELECT asset_id,quote_currency,provider_asset_id,recent_due<=?1 AS recent,history_end
                     FROM shared_history_pairs WHERE (recent_due<=?1 OR history_due<=?1)
                     ORDER BY recent DESC,last_turn, asset_id,quote_currency LIMIT 1",
-        [now.timestamp()],
+        [now.as_second()],
         |row| {
             let code: String = row.get(1)?;
             let currency = CurrencyCode::from_code(&code).ok_or(rusqlite::Error::InvalidQuery)?;
@@ -174,9 +174,9 @@ pub(crate) fn set_public_retry_at(conn: &Connection, retry: i64) -> rusqlite::Re
 pub(crate) fn covered_dates(
     conn: &Connection,
     pair: &SharedPricePair,
-    start: chrono::NaiveDate,
-    end: chrono::NaiveDate,
-) -> rusqlite::Result<Vec<chrono::NaiveDate>> {
+    start: jiff::civil::Date,
+    end: jiff::civil::Date,
+) -> rusqlite::Result<Vec<jiff::civil::Date>> {
     // A non-midnight row is final only if it was retrieved after its date ended;
     // a same-day live sample must not hide the published 00:00 price.
     let mut stmt=conn.prepare("SELECT DISTINCT date_utc FROM price_points

@@ -18,7 +18,7 @@ const DEFAULT_OUT: &str = "assets/catalog/unsynced_asset_catalog.json";
 
 #[cfg(feature = "server")]
 fn now_iso() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    jiff::Timestamp::now().strftime("%FT%TZ").to_string()
 }
 
 #[cfg(feature = "server")]

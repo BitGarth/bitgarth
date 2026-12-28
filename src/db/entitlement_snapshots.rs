@@ -9,7 +9,7 @@ use crate::payments::types::{
     EntitlementHolderId, EntitlementTier, SubscriptionSubjectId, TokenId,
     entitlement_capabilities_storage_json,
 };
-use chrono::{DateTime, SecondsFormat, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 #[cfg(test)]
 use std::str::FromStr;
@@ -43,9 +43,9 @@ pub(crate) struct NewAppEntitlementSnapshot {
     pub(crate) subscription_subject_id: Option<SubscriptionSubjectId>,
     pub(crate) token_id: Option<TokenId>,
     pub(crate) entitlement_tier: EntitlementTier,
-    pub(crate) subscription_valid_until: Option<DateTime<Utc>>,
-    pub(crate) token_expires_at: Option<DateTime<Utc>>,
-    pub(crate) token_issued_at: Option<DateTime<Utc>>,
+    pub(crate) subscription_valid_until: Option<Timestamp>,
+    pub(crate) token_expires_at: Option<Timestamp>,
+    pub(crate) token_issued_at: Option<Timestamp>,
     pub(crate) capability_set_id: Option<String>,
     pub(crate) capabilities_json: Option<String>,
 }
@@ -55,15 +55,15 @@ pub(crate) struct NewAppEntitlementSnapshot {
 pub(crate) struct AppEntitlementSnapshotRecord {
     pub(crate) snapshot_id: String,
     pub(crate) user_id: UserId,
-    pub(crate) recorded_at: DateTime<Utc>,
+    pub(crate) recorded_at: Timestamp,
     pub(crate) source: String,
     pub(crate) entitlement_holder_id: EntitlementHolderId,
     pub(crate) subscription_subject_id: Option<SubscriptionSubjectId>,
     pub(crate) token_id: Option<TokenId>,
     pub(crate) entitlement_tier: EntitlementTier,
-    pub(crate) subscription_valid_until: Option<DateTime<Utc>>,
-    pub(crate) token_expires_at: Option<DateTime<Utc>>,
-    pub(crate) token_issued_at: Option<DateTime<Utc>>,
+    pub(crate) subscription_valid_until: Option<Timestamp>,
+    pub(crate) token_expires_at: Option<Timestamp>,
+    pub(crate) token_issued_at: Option<Timestamp>,
     pub(crate) capability_set_id: Option<String>,
     pub(crate) capability_schema_version: u16,
     pub(crate) capabilities_json: Option<String>,
@@ -73,7 +73,7 @@ pub(crate) fn record_verified_app_entitlement_snapshot(
     user_id: UserId,
     source: AppEntitlementSnapshotSource,
     verified: &VerifiedEntitlementToken,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     let capabilities_json = entitlement_capabilities_storage_json(
         verified.claims.capability_schema_version,
@@ -100,7 +100,7 @@ pub(crate) fn record_verified_app_entitlement_snapshot(
 
 pub(crate) fn record_app_entitlement_snapshot(
     snapshot: &NewAppEntitlementSnapshot,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     with_app_db_mut(|conn| {
         if let Some(token_id) = snapshot.token_id {
@@ -171,7 +171,7 @@ pub(crate) fn load_app_entitlement_snapshots_for_user(
 /// disclosure and (later) the inactive-user deletion sweeper.
 pub(crate) fn user_has_active_paid_entitlement(
     user_id: UserId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<bool, DbError> {
     with_app_db(|conn| {
         let mut stmt = conn
@@ -196,8 +196,8 @@ pub(crate) fn user_has_active_paid_entitlement(
             let raw = row.map_err(|err| {
                 DbError::from_rusqlite_error("Failed to read subscription_valid_until", err)
             })?;
-            if let Ok(valid_until) = DateTime::parse_from_rfc3339(&raw)
-                && valid_until.with_timezone(&Utc) > now
+            if let Ok(valid_until) = raw.parse::<Timestamp>()
+                && valid_until > now
             {
                 return Ok(true);
             }
@@ -209,7 +209,7 @@ pub(crate) fn user_has_active_paid_entitlement(
 fn insert_snapshot(
     conn: &rusqlite::Connection,
     snapshot: &NewAppEntitlementSnapshot,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     let snapshot_id = ulid::Ulid::new().to_string();
     let storage = SnapshotStorageValues::from_snapshot(&snapshot_id, snapshot, now);
@@ -245,7 +245,7 @@ fn update_snapshot_by_id(
     conn: &rusqlite::Connection,
     snapshot_id: &str,
     snapshot: &NewAppEntitlementSnapshot,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     let storage = SnapshotStorageValues::from_snapshot(snapshot_id, snapshot, now);
     conn.execute(
@@ -297,7 +297,7 @@ impl<'a> SnapshotStorageValues<'a> {
     fn from_snapshot(
         snapshot_id: &'a str,
         snapshot: &'a NewAppEntitlementSnapshot,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Self {
         Self {
             snapshot_id,
@@ -392,9 +392,9 @@ fn parse_entitlement_tier(value: &str) -> rusqlite::Result<EntitlementTier> {
 }
 
 #[cfg(test)]
-fn parse_timestamp(value: &str, field: &'static str) -> rusqlite::Result<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(value)
-        .map(|value| value.with_timezone(&Utc))
+fn parse_timestamp(value: &str, field: &'static str) -> rusqlite::Result<Timestamp> {
+    value
+        .parse::<Timestamp>()
         .map_err(|err| conversion_error(field, err))
 }
 
@@ -412,8 +412,8 @@ fn conversion_error(
     )
 }
 
-fn format_timestamp(value: DateTime<Utc>) -> String {
-    value.to_rfc3339_opts(SecondsFormat::Secs, true)
+fn format_timestamp(value: Timestamp) -> String {
+    value.strftime("%FT%TZ").to_string()
 }
 
 #[cfg(all(test, feature = "db-tests"))]
@@ -426,7 +426,7 @@ mod tests {
     };
     use std::error::Error;
 
-    fn test_now() -> DateTime<Utc> {
+    fn test_now() -> Timestamp {
         "2026-05-08T12:00:00Z"
             .parse()
             .unwrap_or_else(|_| unreachable!("hardcoded timestamp is valid"))
@@ -606,7 +606,7 @@ mod tests {
         assert_eq!(snapshots[0].entitlement_tier, EntitlementTier::Premium);
         assert_eq!(
             snapshots[0].recorded_at,
-            "2026-05-08T13:00:00Z".parse::<DateTime<Utc>>()?
+            "2026-05-08T13:00:00Z".parse::<Timestamp>()?
         );
         Ok(())
     }
@@ -723,7 +723,7 @@ mod tests {
     fn new_snapshot(
         user_id: UserId,
         entitlement_tier: EntitlementTier,
-        subscription_valid_until: Option<DateTime<Utc>>,
+        subscription_valid_until: Option<Timestamp>,
     ) -> NewAppEntitlementSnapshot {
         NewAppEntitlementSnapshot {
             user_id,
@@ -743,7 +743,7 @@ mod tests {
     #[test]
     fn active_paid_entitlement_detection() {
         let _guard = db::acquire_test_runtime().unwrap();
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let user_id = db::unique_user_id();
 
         // 1. No snapshots → not paid.
@@ -754,7 +754,7 @@ mod tests {
             &new_snapshot(
                 user_id,
                 EntitlementTier::Free,
-                Some(now + chrono::Duration::days(30)),
+                Some(now + jiff::SignedDuration::from_hours(24 * 30)),
             ),
             now,
         )
@@ -766,7 +766,7 @@ mod tests {
             &new_snapshot(
                 user_id,
                 EntitlementTier::Basic,
-                Some(now + chrono::Duration::days(30)),
+                Some(now + jiff::SignedDuration::from_hours(24 * 30)),
             ),
             now,
         )
@@ -777,13 +777,13 @@ mod tests {
     #[test]
     fn lapsed_paid_entitlement_is_not_active() {
         let _guard = db::acquire_test_runtime().unwrap();
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let user_id = db::unique_user_id();
         record_app_entitlement_snapshot(
             &new_snapshot(
                 user_id,
                 EntitlementTier::Premium,
-                Some(now - chrono::Duration::days(1)),
+                Some(now - jiff::SignedDuration::from_hours(24)),
             ),
             now,
         )

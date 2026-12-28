@@ -1,12 +1,12 @@
 #[cfg(feature = "server")]
-use crate::models::FieldErrors;
+use crate::models::{FieldErrors, UserTimezone};
 use crate::transactions::{
     AccountSyncSnapshot, AggregateSyncSnapshot, RawTransactionSyncTriggerRequest,
     TriggerSyncResponse,
 };
-#[cfg(feature = "server")]
-use chrono::Utc;
 use dioxus::prelude::*;
+#[cfg(feature = "server")]
+use jiff::Timestamp;
 
 use super::ApiErrorEnvelope;
 #[cfg(all(
@@ -264,7 +264,7 @@ fn load_account_mode_context(
     TransactionsError,
 > {
     let entitlements =
-        crate::payments::entitlements::load_feature_entitlements(user_id, Utc::now())
+        crate::payments::entitlements::load_feature_entitlements(user_id, Timestamp::now())
             .map_err(|err| internal_error("load_feature_entitlements", err))?;
     let modes = crate::db::account_limits::native_account_modes_for_user(user_id, &entitlements)
         .map_err(|err| internal_error("load_account_modes", err))?;
@@ -277,7 +277,7 @@ fn ensure_active_native_account_for_sync(
     account_id: crate::wallets::DigitalAssetAccountId,
 ) -> Result<(), TransactionsError> {
     let entitlements =
-        crate::payments::entitlements::load_feature_entitlements(user_id, Utc::now())
+        crate::payments::entitlements::load_feature_entitlements(user_id, Timestamp::now())
             .map_err(|err| internal_error("load_feature_entitlements", err))?;
     let eligible = crate::db::account_limits::native_account_sync_eligible_for_user(
         user_id,
@@ -504,7 +504,7 @@ fn to_table_response(
                 tx_hash: row.tx_hash,
                 status: row.status,
                 direction: row.direction,
-                occurred_at: row.occurred_at.to_rfc3339(),
+                occurred_at: crate::timestamps::rfc3339(row.occurred_at),
                 from_addresses: row.from_addresses,
                 to_addresses: row.to_addresses,
                 value: balance_amount_view(row.value, decimal_precision),
@@ -620,7 +620,7 @@ fn to_manual_assertion_table_response(
             .map(
                 |row| crate::wallets::ManualAssetBalanceAssertionRowResponse {
                     assertion_id: row.assertion_id,
-                    asserted_on: row.asserted_on.format("%Y-%m-%d").to_string(),
+                    asserted_on: row.asserted_on.strftime("%Y-%m-%d").to_string(),
                     asserted_balance: balance_amount_view(row.balance, decimal_precision),
                     note: row.note,
                 },
@@ -635,7 +635,7 @@ fn manual_asset_account_state_view(
     account_id: crate::wallets::WalletAccountId,
 ) -> Result<crate::backend::AccountStateView, TransactionsError> {
     let entitlements =
-        crate::payments::entitlements::load_feature_entitlements(user_id, Utc::now())
+        crate::payments::entitlements::load_feature_entitlements(user_id, Timestamp::now())
             .map_err(|err| internal_error("load_feature_entitlements", err))?;
     let classified = crate::db::account_limits::classify_supported_accounts_for_entitlements(
         user_id,
@@ -660,15 +660,19 @@ fn load_manual_asset_account_transactions_response(
     page: u32,
     sort: crate::wallets::TransactionSortDirection,
     filters: &crate::wallets::TransactionFilters,
+    timezone: UserTimezone,
 ) -> Result<ManualAssetAccountTransactionsResponse, TransactionsError> {
+    // The UI sends local day boundaries as instants. Assertions use calendar dates.
+    let from = filters.from_date.map(|at| timezone.local_date(at));
+    let to = filters.to_date.map(|at| timezone.local_date(at));
     let history = load_manual_asset_account_history_db(
         user_id,
         account_id,
         page,
         crate::wallets::ACCOUNT_TRANSACTIONS_PAGE_SIZE,
         sort,
-        filters.from_date.map(|time| time.date_naive()),
-        filters.to_date.map(|time| time.date_naive()),
+        from,
+        to,
     )
     .map_err(map_manual_assertion_db_error)?;
 
@@ -698,17 +702,17 @@ fn load_manual_asset_account_transactions_response(
         ),
         opening_balance_date: history
             .opening_balance_date
-            .map(|date| date.format("%Y-%m-%d").to_string()),
+            .map(|date| date.strftime("%Y-%m-%d").to_string()),
         closing_balance_state: custom_balance_state_view(
             history.closing_balance_state,
             decimal_precision,
         ),
         closing_balance_date: history
             .closing_balance_date
-            .map(|date| date.format("%Y-%m-%d").to_string()),
+            .map(|date| date.strftime("%Y-%m-%d").to_string()),
         sort,
-        active_from_date: filters.from_date.map(|time| time.date_naive().to_string()),
-        active_to_date: filters.to_date.map(|time| time.date_naive().to_string()),
+        active_from_date: from.map(|date| date.to_string()),
+        active_to_date: to.map(|date| date.to_string()),
         assertions: to_manual_assertion_table_response(history.assertions, decimal_precision),
     })
 }
@@ -759,6 +763,9 @@ pub(crate) async fn get_account_transactions_for_user(
         .map_err(|err| internal_error("resolve_wallet_account_record_kind", err))?
         .ok_or_else(|| not_found_error("Account not found"))?;
 
+    let settings =
+        crate::db::load_settings(user_id).map_err(|err| internal_error("load_settings", err))?;
+    let timezone = settings.timezone.unwrap_or(UserTimezone::UTC);
     match account_kind {
         WalletAccountRecordKind::Native => {
             let native_account_id =
@@ -809,6 +816,7 @@ pub(crate) async fn get_account_transactions_for_user(
                 db_response.asset_id,
                 db_response.network,
                 &priced_timestamps,
+                &settings,
             )
             .map_err(|err| internal_error("resolve_transaction_prices", err))?;
             let flow_summary = super::transaction_values::summarize_flows(
@@ -856,10 +864,10 @@ pub(crate) async fn get_account_transactions_for_user(
 
             let opening_balance_date = db_response
                 .opening_balance_date
-                .map(|d| d.format("%Y-%m-%d").to_string());
+                .map(|at| timezone.local_date(at).to_string());
             let closing_balance_date = db_response
                 .closing_balance_date
-                .map(|d| d.format("%Y-%m-%d").to_string());
+                .map(|at| timezone.local_date(at).to_string());
 
             let account_reference_kind = if db_response.account_reference.is_hd {
                 crate::backend::AccountReferenceKind::ExtendedPubkey
@@ -948,7 +956,7 @@ pub(crate) async fn get_account_transactions_for_user(
                     )),
                     current_balance_checked_at: db_response
                         .current_balance_checked_at
-                        .map(|checked_at| checked_at.to_rfc3339().into_boxed_str()),
+                        .map(|checked_at| crate::timestamps::rfc3339(checked_at).into_boxed_str()),
                     transaction_history_coverage_notice: transaction_history_coverage_notice(
                         db_response.bitcoin_history_coverage,
                         &entitlements,
@@ -969,8 +977,8 @@ pub(crate) async fn get_account_transactions_for_user(
                     closing_balance_date,
                     sort: validated.sort,
                     active_status_filter: validated.filters.status,
-                    active_from_date: validated.filters.from_date.map(|d| d.to_rfc3339()),
-                    active_to_date: validated.filters.to_date.map(|d| d.to_rfc3339()),
+                    active_from_date: validated.filters.from_date.map(crate::timestamps::rfc3339),
+                    active_to_date: validated.filters.to_date.map(crate::timestamps::rfc3339),
                     confirmed_empty_hint,
                     fiat_currency: transaction_prices.as_ref().map(|prices| prices.currency),
                     flow_summary,
@@ -994,9 +1002,23 @@ pub(crate) async fn get_account_transactions_for_user(
                 validated.confirmed_page,
                 validated.sort,
                 &validated.filters,
+                timezone,
             )?,
         )),
     }
+}
+
+#[cfg(feature = "server")]
+fn assertion_today(
+    user_id: crate::models::UserId,
+    now: Timestamp,
+) -> Result<jiff::civil::Date, TransactionsError> {
+    let settings =
+        crate::db::load_settings(user_id).map_err(|err| internal_error("load_settings", err))?;
+    Ok(settings
+        .timezone
+        .unwrap_or(UserTimezone::UTC)
+        .local_date(now))
 }
 
 #[post("/_app/user/manual-asset-assertions/add", cookies: CookieJar)]
@@ -1018,11 +1040,12 @@ pub(crate) async fn add_manual_asset_balance_assertion_for_user(
 ) -> Result<AddManualAssetBalanceAssertionResponse, TransactionsError> {
     let decimal_precision = resolve_decimal_precision(user_id, request.account_id)?;
 
+    let now = Timestamp::now();
     let validated = request
-        .try_into_validated(decimal_precision)
+        .try_into_validated_at(assertion_today(user_id, now)?, decimal_precision)
         .map_err(validation_error)?;
 
-    let assertion_id = add_manual_asset_balance_assertion_db(user_id, validated, Utc::now())
+    let assertion_id = add_manual_asset_balance_assertion_db(user_id, validated, now)
         .map_err(map_manual_assertion_db_error)?;
 
     Ok(AddManualAssetBalanceAssertionResponse { assertion_id })
@@ -1048,11 +1071,12 @@ pub(crate) async fn update_manual_asset_balance_assertion_for_user(
 ) -> Result<(), TransactionsError> {
     let decimal_precision = resolve_decimal_precision(user_id, request.account_id)?;
 
+    let now = Timestamp::now();
     let validated = request
-        .try_into_validated(decimal_precision)
+        .try_into_validated_at(assertion_today(user_id, now)?, decimal_precision)
         .map_err(validation_error)?;
 
-    update_manual_asset_balance_assertion_db(user_id, validated, Utc::now())
+    update_manual_asset_balance_assertion_db(user_id, validated, now)
         .map_err(map_manual_assertion_db_error)?;
     Ok(())
 }
@@ -1555,7 +1579,7 @@ pub(crate) async fn transactions_sync_events_sse(
     let user_id = initialized_session.session.user_id;
     let snapshot = load_aggregate_sync_snapshot_db(user_id)
         .map_err(|_| AxumStatusCode::INTERNAL_SERVER_ERROR)?;
-    let snapshot_event = TransactionSyncEvent::sync_snapshot(snapshot, chrono::Utc::now());
+    let snapshot_event = TransactionSyncEvent::sync_snapshot(snapshot, jiff::Timestamp::now());
     let broadcast_receiver = subscribe_transaction_sync_events(user_id)
         .map_err(|_| AxumStatusCode::INTERNAL_SERVER_ERROR)?;
 

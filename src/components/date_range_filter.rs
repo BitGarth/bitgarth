@@ -445,8 +445,8 @@ fn transition_server_resolved(
     }
 }
 
-fn format_report_date(date: chrono::NaiveDate) -> String {
-    date.format("%Y-%m-%d").to_string()
+fn format_report_date(date: jiff::civil::Date) -> String {
+    date.strftime("%Y-%m-%d").to_string()
 }
 
 fn resolve_input_range(
@@ -467,19 +467,19 @@ fn resolve_input_range(
 #[cfg(all(test, not(bitgarth_db_unit_only)))]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
+    use jiff::civil::Date;
 
-    fn date(year: i32, month: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(year, month, day).expect("valid date")
+    fn date(year: i16, month: i8, day: i8) -> Date {
+        Date::new(year, month, day).expect("valid date")
     }
 
     fn range(
-        start_year: i32,
-        start_month: u32,
-        start_day: u32,
-        end_year: i32,
-        end_month: u32,
-        end_day: u32,
+        start_year: i16,
+        start_month: i8,
+        start_day: i8,
+        end_year: i16,
+        end_month: i8,
+        end_day: i8,
     ) -> LocalReportDateRange {
         LocalReportDateRange::new(
             date(start_year, start_month, start_day),

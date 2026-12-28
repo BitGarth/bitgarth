@@ -20,8 +20,8 @@ use crate::transactions::{
 use crate::wallets::{
     AddressScheme, DigitalAssetAccountId, DigitalAssetAddressId, Network, SyncedAssetId,
 };
-use chrono::{DateTime, Utc};
 use dioxus::logger::tracing;
+use jiff::Timestamp;
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,7 +38,7 @@ pub(super) struct AddressDerivationRequest {
     pub(super) address_scheme: AddressScheme,
     pub(super) derivation_change: u32,
     pub(super) count: u32,
-    pub(super) now: DateTime<Utc>,
+    pub(super) now: Timestamp,
 }
 
 pub(super) trait AddressDerivationProvider {
@@ -840,7 +840,7 @@ fn persist_hd_chain_frontier_state(
     account_id: DigitalAssetAccountId,
     derivation_change: u32,
     frontier_state: Option<&HdAccountChainSyncState>,
-    observed_at: DateTime<Utc>,
+    observed_at: Timestamp,
 ) -> Result<(), UserTransactionMonitorError> {
     match frontier_state {
         Some(frontier_state) => upsert_hd_account_chain_sync_state(
@@ -1167,7 +1167,7 @@ mod hd_scan_integration_tests {
     };
     use crate::models::UserId;
     use crate::tasks::TriggerSource;
-    use chrono::Duration as ChronoDuration;
+    use jiff::SignedDuration;
     use std::time::Duration;
 
     fn convert_fixture_to_bitcoin_hd(user_id: UserId, account_id: DigitalAssetAccountId) {
@@ -1204,7 +1204,7 @@ mod hd_scan_integration_tests {
         let user_id = UserId::new();
         initialize_user_db_for_test(user_id).expect("user DB should initialize");
         let completed_at = test_utc_now();
-        let previous_completed_at = completed_at - ChronoDuration::hours(1);
+        let previous_completed_at = completed_at - SignedDuration::from_hours(1);
         let fixture = create_eth_wallet_account_fixture(
             user_id,
             &crate::ethereum::EthAddress::parse(&crate::ethereum::RawEthAddress::new(
@@ -1276,7 +1276,7 @@ mod hd_scan_integration_tests {
         })
         .expect("checkpoint should load");
         assert_eq!(checkpoint.0, Some(99));
-        assert_ne!(checkpoint.1, Some(completed_at.to_rfc3339()));
+        assert_ne!(checkpoint.1, Some(crate::timestamps::rfc3339(completed_at)));
 
         delete_hd_account_chain_sync_state(user_id, fixture.account_id, 1)
             .expect("internal frontier should clear");
@@ -1306,7 +1306,10 @@ mod hd_scan_integration_tests {
         })
         .expect("completed checkpoint should load");
         assert_eq!(completed_checkpoint.0, Some(100));
-        assert_eq!(completed_checkpoint.1, Some(completed_at.to_rfc3339()));
+        assert_eq!(
+            completed_checkpoint.1,
+            Some(crate::timestamps::rfc3339(completed_at))
+        );
     }
 
     fn assert_internal_interruption_preserves_checkpoint_and_frontier(
@@ -1315,7 +1318,7 @@ mod hd_scan_integration_tests {
         with_rate_limiter_isolated(|| {
             let clock = FakeClock::new(test_utc_now());
             let run = make_run_context(&clock);
-            let previous_completed_at = run.clock.utc_now() - ChronoDuration::hours(1);
+            let previous_completed_at = run.clock.utc_now() - SignedDuration::from_hours(1);
             let fixture = create_eth_wallet_account_fixture(
                 run.user_id,
                 &crate::ethereum::EthAddress::parse(&crate::ethereum::RawEthAddress::new(
@@ -1457,7 +1460,10 @@ mod hd_scan_integration_tests {
             .expect("checkpoint should load");
             assert_eq!(
                 checkpoint,
-                (Some(99), Some(previous_completed_at.to_rfc3339()))
+                (
+                    Some(99),
+                    Some(crate::timestamps::rfc3339(previous_completed_at))
+                )
             );
         });
     }
@@ -1487,7 +1493,7 @@ mod hd_scan_integration_tests {
                 source: TriggerSource::AutoUpgrade,
                 ..base_run
             };
-            let previous_completed_at = run.clock.utc_now() - ChronoDuration::hours(1);
+            let previous_completed_at = run.clock.utc_now() - SignedDuration::from_hours(1);
             let fixture = create_eth_wallet_account_fixture(
                 run.user_id,
                 &crate::ethereum::EthAddress::parse(&crate::ethereum::RawEthAddress::new(
@@ -1682,7 +1688,7 @@ mod hd_scan_integration_tests {
                 checkpoint,
                 (
                     Some(100),
-                    Some(run.clock.utc_now().to_rfc3339()),
+                    Some(crate::timestamps::rfc3339(run.clock.utc_now())),
                     Some(3),
                     Some(3),
                 )
@@ -2650,7 +2656,13 @@ mod hd_scan_integration_tests {
             };
 
             // Pre-set a rate limit on the mempool integration so Phase A aborts immediately
-            record_rate_limit(run.user_id, LABEL_MEMPOOL, clock.instant_now(), None);
+            record_rate_limit(
+                run.user_id,
+                LABEL_MEMPOOL,
+                clock.instant_now(),
+                Some(429),
+                None,
+            );
 
             let mut executor = FakeAddressSyncExecutor::new(Vec::new());
             let mut derivation_provider = FakeAddressDerivationProvider::new(vec![

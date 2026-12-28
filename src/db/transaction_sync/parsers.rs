@@ -13,7 +13,7 @@ use crate::transactions::{
 use crate::wallets::{
     AddressScheme, DigitalAssetAccountId, DigitalAssetAddressId, Network, SyncedAssetId,
 };
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::str::FromStr;
 
 pub(super) fn parse_transaction_count(
@@ -199,7 +199,7 @@ pub(super) fn parse_etherscan_history_checkpoint_verified(
 pub(super) fn parse_optional_time(
     raw: Option<String>,
     field_name: &'static str,
-) -> Result<Option<DateTime<Utc>>, DbError> {
+) -> Result<Option<Timestamp>, DbError> {
     raw.as_deref()
         .map(parse_datetime)
         .transpose()

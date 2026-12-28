@@ -6,7 +6,7 @@ use crate::db::sqlite_config::SqliteAutoVacuumMode;
 use crate::db::user_db::with_user_db;
 use crate::models::{SyncHistoryRetentionDays, UserId};
 use crate::wallets::{DigitalAssetAddressId, Network, SyncedAssetId};
-use chrono::Utc;
+use jiff::Timestamp;
 
 #[test]
 fn select_prunable_sync_run_ids_prunes_old_successes_and_uses_strict_failure_ttl() {
@@ -749,7 +749,7 @@ fn start_and_complete_sync_run_persists_expected_state() {
     crate::db::initialize_user_db_for_test(user_id).expect("user db should initialize");
     let address_id = DigitalAssetAddressId::new();
     insert_test_address(user_id, address_id);
-    let started_at = Utc::now();
+    let started_at = Timestamp::now();
 
     let started = start_sync_run(
         user_id,
@@ -768,7 +768,7 @@ fn start_and_complete_sync_run_persists_expected_state() {
     )
     .expect("sync run should insert");
 
-    let completed_at = started_at + chrono::Duration::seconds(5);
+    let completed_at = started_at + jiff::SignedDuration::from_secs(5);
     complete_sync_run(
         user_id,
         CompleteSyncRunRequest {
@@ -806,7 +806,7 @@ fn start_and_complete_sync_run_persists_expected_state() {
         assert_eq!(row.3, "mainnet");
         assert_eq!(row.4, "scheduled");
         assert_eq!(row.5, "completed_success");
-        assert_eq!(row.6, completed_at.to_rfc3339());
+        assert_eq!(row.6, crate::timestamps::rfc3339(completed_at));
         Ok(())
     });
     result.expect("sync run should be queryable");
@@ -820,7 +820,7 @@ fn start_sync_run_supports_etherscan_integration() {
     let address_id = DigitalAssetAddressId::new();
     let watched_address = sample_eth_address("42");
     insert_test_eth_address(user_id, address_id, &watched_address);
-    let started_at = Utc::now();
+    let started_at = Timestamp::now();
 
     let started = start_sync_run(
         user_id,
@@ -865,7 +865,7 @@ fn complete_sync_run_rejects_started_status() {
             asset_id: SyncedAssetId::Bitcoin,
             network: Network::Mainnet,
             trigger_kind: SyncRunTriggerKind::Manual,
-            started_at: Utc::now(),
+            started_at: Timestamp::now(),
             summary_json: None,
         },
     )
@@ -876,7 +876,7 @@ fn complete_sync_run_rejects_started_status() {
         CompleteSyncRunRequest {
             sync_run_id: started.sync_run_id,
             status: SyncRunStatus::Started,
-            completed_at: Utc::now(),
+            completed_at: Timestamp::now(),
             summary_json: None,
         },
     )

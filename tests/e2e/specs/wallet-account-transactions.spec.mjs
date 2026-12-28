@@ -533,8 +533,13 @@ test("wallet transactions page shows deterministic ordering and paging", async (
     await expect(syncRecord).toBeVisible();
     await expect(syncRecord).toContainText("Last successful sync");
     await expect(syncRecord).toContainText("Latest run");
+    await expect(syncRecord.locator(".sync-record-v").first()).toContainText(
+      /[A-Z][a-z]{2} \d{2}, \d{4} \d{1,2}:\d{2} [AP]M UTC/,
+    );
+    await expect(syncRecord).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(syncRecord).not.toBeVisible();
+    await expect(headerRow.getByTestId("sync-mark")).toBeFocused();
 
     // Pending section is only rendered when there are pending transactions;
     // this test has 0 pending, so the section should not be visible.

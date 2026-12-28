@@ -5,8 +5,8 @@ use crate::db::{DbInitError, with_db_mut};
 use crate::models::DEFAULT_SESSION_DURATION_MINUTES;
 use crate::models::{Session, SessionId, SessionToken, TokenHash, UserId, parse_datetime};
 use base64::{Engine, engine::general_purpose};
-use chrono::{DateTime, Duration, Utc};
 use dioxus::logger::tracing;
+use jiff::{SignedDuration as Duration, Timestamp};
 use rand::RngExt;
 use std::str::FromStr;
 
@@ -40,17 +40,17 @@ fn parse_env_minutes(var: &str, default_minutes: i64) -> Duration {
 fn parse_minutes_from(val: Option<&str>, default_minutes: i64) -> Duration {
     match val {
         Some(raw) => match raw.parse::<i64>() {
-            Ok(m) if m > 0 => Duration::minutes(m),
+            Ok(m) if m > 0 => Duration::from_mins(m),
             Ok(_) => {
                 tracing::warn!("session timeout env var must be a positive integer, using default");
-                Duration::minutes(default_minutes)
+                Duration::from_mins(default_minutes)
             }
             Err(_) => {
                 tracing::warn!("session timeout env var is not a valid integer, using default");
-                Duration::minutes(default_minutes)
+                Duration::from_mins(default_minutes)
             }
         },
-        None => Duration::minutes(default_minutes),
+        None => Duration::from_mins(default_minutes),
     }
 }
 
@@ -61,31 +61,31 @@ mod policy_tests {
     #[test]
     fn parse_minutes_from_uses_default_when_unset() {
         let dur = parse_minutes_from(None, 60);
-        assert_eq!(dur, Duration::minutes(60));
+        assert_eq!(dur, Duration::from_mins(60));
     }
 
     #[test]
     fn parse_minutes_from_accepts_positive_integer() {
         let dur = parse_minutes_from(Some("120"), 60);
-        assert_eq!(dur, Duration::minutes(120));
+        assert_eq!(dur, Duration::from_mins(120));
     }
 
     #[test]
     fn parse_minutes_from_rejects_zero() {
         let dur = parse_minutes_from(Some("0"), 60);
-        assert_eq!(dur, Duration::minutes(60));
+        assert_eq!(dur, Duration::from_mins(60));
     }
 
     #[test]
     fn parse_minutes_from_rejects_negative() {
         let dur = parse_minutes_from(Some("-5"), 60);
-        assert_eq!(dur, Duration::minutes(60));
+        assert_eq!(dur, Duration::from_mins(60));
     }
 
     #[test]
     fn parse_minutes_from_rejects_non_integer() {
         let dur = parse_minutes_from(Some("abc"), 60);
-        assert_eq!(dur, Duration::minutes(60));
+        assert_eq!(dur, Duration::from_mins(60));
     }
 }
 
@@ -146,9 +146,9 @@ fn hash_token(token: &SessionToken) -> TokenHash {
 pub(crate) struct SessionLookupResult {
     pub session_id: SessionId,
     pub user_id: UserId,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
-    pub last_activity_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub expires_at: Timestamp,
+    pub last_activity_at: Timestamp,
     pub wrapped_dek_nonce: Option<String>,
     pub wrapped_dek_ciphertext: Option<String>,
 }
@@ -177,8 +177,8 @@ pub(crate) fn create_session_with_duration(
     );
     let token = generate_session_token();
     let session_id = SessionId::new();
-    let now = Utc::now();
-    let expires_at = now + Duration::minutes(i64::from(duration_minutes));
+    let now = Timestamp::now();
+    let expires_at = now + Duration::from_mins(i64::from(duration_minutes));
     let token_hash = hash_token(&token);
 
     let (wrapped_nonce, wrapped_ciphertext) = match context {
@@ -210,9 +210,9 @@ pub(crate) fn create_session_with_duration(
                 session_id.to_string(),
                 user_id.to_string(),
                 token_hash.as_str(),
-                now.to_rfc3339(),
-                expires_at.to_rfc3339(),
-                now.to_rfc3339(),
+                crate::timestamps::rfc3339(now),
+                crate::timestamps::rfc3339(expires_at),
+                crate::timestamps::rfc3339(now),
                 wrapped_nonce,
                 wrapped_ciphertext,
             ],
@@ -277,7 +277,7 @@ pub(crate) fn get_session_by_token(
         Missing,
     }
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let token_hash = hash_token(token);
     let policy = SessionTimeoutPolicy::resolve();
 
@@ -394,7 +394,10 @@ pub(crate) fn get_session_by_token(
 
                 conn.execute(
                     "UPDATE sessions SET last_activity_at = ?1 WHERE session_id = ?2",
-                    rusqlite::params![now.to_rfc3339(), session.session_id.to_string()],
+                    rusqlite::params![
+                        crate::timestamps::rfc3339(now),
+                        session.session_id.to_string()
+                    ],
                 )?;
 
                 tracing::debug!(
@@ -504,11 +507,11 @@ fn parse_user_id_column(user_id_str: String, column: usize) -> Result<UserId, ru
 }
 
 fn delete_expired_sessions_before(
-    now: chrono::DateTime<Utc>,
+    now: jiff::Timestamp,
 ) -> Result<Vec<(SessionId, UserId)>, AuthError> {
     let policy = SessionTimeoutPolicy::resolve();
-    let now_rfc3339 = now.to_rfc3339();
-    let idle_cutoff = (now - policy.idle_timeout).to_rfc3339();
+    let now_rfc3339 = crate::timestamps::rfc3339(now);
+    let idle_cutoff = crate::timestamps::rfc3339(now - policy.idle_timeout);
     with_db_mut(|conn| {
         let transaction = conn.transaction()?;
         let expired_sessions = {
@@ -544,11 +547,11 @@ fn delete_expired_sessions_before(
 }
 
 pub(crate) fn list_users_with_unexpired_sessions_at(
-    now: chrono::DateTime<Utc>,
+    now: jiff::Timestamp,
 ) -> Result<Vec<UserId>, AuthError> {
     let policy = SessionTimeoutPolicy::resolve();
-    let now_rfc3339 = now.to_rfc3339();
-    let idle_cutoff = (now - policy.idle_timeout).to_rfc3339();
+    let now_rfc3339 = crate::timestamps::rfc3339(now);
+    let idle_cutoff = crate::timestamps::rfc3339(now - policy.idle_timeout);
     with_db_mut(|conn| {
         let mut stmt = conn.prepare(
             "SELECT DISTINCT user_id \
@@ -569,7 +572,7 @@ pub(crate) fn list_users_with_unexpired_sessions_at(
 }
 
 pub(crate) fn cleanup_expired_sessions_before(
-    now: chrono::DateTime<Utc>,
+    now: jiff::Timestamp,
 ) -> Result<ExpiredSessionCleanupSummary, AuthError> {
     let expired_sessions = delete_expired_sessions_before(now)?;
     let removed_sessions = expired_sessions.len() as u64;
@@ -603,12 +606,15 @@ mod tests {
     use std::sync::{Arc, Barrier};
     use std::thread;
 
-    fn set_last_activity_at(token: &SessionToken, last_activity_at: DateTime<Utc>) {
+    fn set_last_activity_at(token: &SessionToken, last_activity_at: Timestamp) {
         let token_hash = hash_token(token);
         with_db_mut(|conn| {
             conn.execute(
                 "UPDATE sessions SET last_activity_at = ?1 WHERE token_hash = ?2",
-                rusqlite::params![last_activity_at.to_rfc3339(), token_hash.as_str()],
+                rusqlite::params![
+                    crate::timestamps::rfc3339(last_activity_at),
+                    token_hash.as_str()
+                ],
             )?;
             Ok::<_, AuthError>(())
         })
@@ -688,8 +694,8 @@ mod tests {
         )
         .expect("session should be created")
         .token;
-        let now = Utc::now();
-        set_last_activity_at(&token, now - Duration::days(365));
+        let now = Timestamp::now();
+        set_last_activity_at(&token, now - Duration::from_hours(24 * 365));
 
         let users = list_users_with_unexpired_sessions_at(now).expect("list should succeed");
 
@@ -712,8 +718,8 @@ mod tests {
         )
         .expect("session should be created")
         .token;
-        let now = Utc::now();
-        set_last_activity_at(&token, now - Duration::days(365));
+        let now = Timestamp::now();
+        set_last_activity_at(&token, now - Duration::from_hours(24 * 365));
 
         assert!(
             list_open_user_db_users()

@@ -149,8 +149,8 @@ pub(crate) fn confirm_destructive(question: &str, yes: bool) -> Result<(), CliEr
 
 /// Validate a YYYY-MM-DD date before sending it.
 pub(crate) fn parse_date(value: &str, flag: &str) -> Result<String, CliError> {
-    chrono::NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d")
-        .map(|date| date.format("%Y-%m-%d").to_string())
+    jiff::civil::Date::strptime("%Y-%m-%d", value.trim())
+        .map(|date| date.strftime("%Y-%m-%d").to_string())
         .map_err(|_| CliError::Usage(format!("{flag} must be a date like 2026-01-31")))
 }
 
@@ -169,10 +169,11 @@ pub(crate) fn date_range_query(
 
 /// Format an RFC 3339 timestamp as local `YYYY-MM-DD HH:MM`.
 pub(crate) fn local_time(value: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(value)
+    value
+        .parse::<jiff::Timestamp>()
         .map(|time| {
-            time.with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M")
+            time.to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M")
                 .to_string()
         })
         .unwrap_or_else(|_| ui::terminal_text(value))

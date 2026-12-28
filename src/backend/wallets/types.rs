@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
 use crate::balance_reliability::BalanceReliability;
@@ -280,20 +280,20 @@ pub(crate) struct AccountTransactionView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct WalletReportResponse {
     pub(crate) wallet_label: String,
-    pub(crate) resolved_from: NaiveDate,
-    pub(crate) resolved_to: NaiveDate,
-    pub(crate) default_this_year_from: NaiveDate,
-    pub(crate) default_this_year_to: NaiveDate,
+    pub(crate) resolved_from: Date,
+    pub(crate) resolved_to: Date,
+    pub(crate) default_this_year_from: Date,
+    pub(crate) default_this_year_to: Date,
     pub(crate) access: ReportAccessView,
     pub(crate) accounts: Vec<WalletReportAccountRow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct HoldingsReportResponse {
-    pub(crate) resolved_from: NaiveDate,
-    pub(crate) resolved_to: NaiveDate,
-    pub(crate) default_this_year_from: NaiveDate,
-    pub(crate) default_this_year_to: NaiveDate,
+    pub(crate) resolved_from: Date,
+    pub(crate) resolved_to: Date,
+    pub(crate) default_this_year_from: Date,
+    pub(crate) default_this_year_to: Date,
     pub(crate) access: ReportAccessView,
     pub(crate) wallets: Vec<HoldingsReportWalletRow>,
     pub(crate) price_requirements: Vec<(
@@ -307,8 +307,8 @@ pub(crate) struct HoldingsReportResponse {
 pub(crate) struct BitcoinBalanceObservationView {
     pub(crate) account_label: String,
     pub(crate) amount: BalanceAmountView,
-    pub(crate) observed_at: chrono::DateTime<chrono::Utc>,
-    pub(crate) latest_observed_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub(crate) observed_at: jiff::Timestamp,
+    pub(crate) latest_observed_at: Option<jiff::Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -359,10 +359,10 @@ pub(crate) struct WalletReportAccountRow {
     pub(crate) last_confirmed_bitcoin: Option<BitcoinBalanceObservationView>,
     pub(crate) opening_balance_state: WalletReportBalanceStateView,
     pub(crate) opening_balance: Option<BalanceAmountView>,
-    pub(crate) opening_balance_date: Option<NaiveDate>,
+    pub(crate) opening_balance_date: Option<Date>,
     pub(crate) closing_balance_state: WalletReportBalanceStateView,
     pub(crate) closing_balance: Option<BalanceAmountView>,
-    pub(crate) closing_balance_date: Option<NaiveDate>,
+    pub(crate) closing_balance_date: Option<Date>,
 }
 
 // ============ Xpub Validation Response Types ============

@@ -147,13 +147,13 @@ impl MempoolClient {
     /// Fetch the current chain tip height as a raw string (e.g. `"885123"`).
     pub(crate) fn fetch_chain_tip_height(&self) -> Result<String, MempoolError> {
         let url = self.build_url("api/blocks/tip/height")?;
-        self.perform_get_text(&url)
+        self.perform_get_text("chain_tip_height", &url)
     }
 
     pub(crate) fn get_address_stats(&self, address: &str) -> Result<AddressStats, MempoolError> {
         let path = format!("api/address/{address}");
         let url = self.build_url(&path)?;
-        let body = self.perform_get_text(&url)?;
+        let body = self.perform_get_text("address_stats", &url)?;
         parse_address_stats_response(&url, &body)
     }
 
@@ -163,7 +163,7 @@ impl MempoolClient {
     ) -> Result<MempoolTransactionPage, MempoolError> {
         let path = format!("api/address/{address}/txs");
         let url = self.build_url(&path)?;
-        self.fetch_transaction_page(&url)
+        self.fetch_transaction_page("transactions", &url)
     }
 
     pub(crate) fn fetch_page_after_confirmed_raw(
@@ -229,7 +229,7 @@ impl MempoolClient {
                 url
             }
         };
-        self.fetch_transaction_page(&url)
+        self.fetch_transaction_page("transactions_after", &url)
     }
 
     fn build_url(&self, path: &str) -> Result<Url, MempoolError> {
@@ -238,8 +238,8 @@ impl MempoolClient {
             .map_err(|err| MempoolError::UrlJoin(err.to_string()))
     }
 
-    fn perform_get_text(&self, url: &Url) -> Result<String, MempoolError> {
-        let response = self.perform_get_bytes(url)?;
+    fn perform_get_text(&self, operation: &'static str, url: &Url) -> Result<String, MempoolError> {
+        let response = self.perform_get_bytes(operation, url)?;
         let response_url = response.url.to_string();
         String::from_utf8(response.body).map_err(|err| MempoolError::Http {
             url: response_url.clone(),
@@ -250,12 +250,24 @@ impl MempoolClient {
         })
     }
 
-    fn perform_get_bytes(&self, url: &Url) -> Result<SuccessfulHttpResponse, MempoolError> {
+    fn perform_get_bytes(
+        &self,
+        operation: &'static str,
+        url: &Url,
+    ) -> Result<SuccessfulHttpResponse, MempoolError> {
         self.increment_total_api_calls();
+        let started = std::time::Instant::now();
         let response = self.client.get(url.as_str()).send().map_err(|error| {
             let error = error.without_url();
             let failure =
                 TransportFailure::from_reqwest_error(TransportFailureStage::SendFailed, &error);
+            dioxus::logger::tracing::debug!(
+                provider = "mempool",
+                operation,
+                failure_kind = failure.kind_label(),
+                duration_ms = started.elapsed().as_millis(),
+                "provider request failed"
+            );
             MempoolError::Http {
                 url: url.to_string(),
                 error: failure.persistence_message(),
@@ -267,6 +279,13 @@ impl MempoolClient {
             error: format!("invalid response URL {}: {err}", response_url_raw),
         })?;
         let status = response.status();
+        dioxus::logger::tracing::debug!(
+            provider = "mempool",
+            operation,
+            http_status = status.as_u16(),
+            duration_ms = started.elapsed().as_millis(),
+            "provider response"
+        );
         let retry_after = parse_retry_after_header(response.headers());
         let response_headers_json = serialize_selected_response_headers_json(response.headers());
         let body = response.text().map_err(|error| {
@@ -307,8 +326,12 @@ impl MempoolClient {
         })
     }
 
-    fn fetch_transaction_page(&self, url: &Url) -> Result<MempoolTransactionPage, MempoolError> {
-        let response = self.perform_get_bytes(url)?;
+    fn fetch_transaction_page(
+        &self,
+        operation: &'static str,
+        url: &Url,
+    ) -> Result<MempoolTransactionPage, MempoolError> {
+        let response = self.perform_get_bytes(operation, url)?;
         parse_transaction_page(response)
     }
 

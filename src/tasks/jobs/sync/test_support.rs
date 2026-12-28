@@ -7,7 +7,7 @@ use crate::transactions::{
 use crate::wallets::{
     AddressScheme, DigitalAssetAccountId, DigitalAssetAddressId, Network, SyncedAssetId,
 };
-use chrono::{DateTime, TimeZone, Utc};
+use jiff::Timestamp;
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -26,13 +26,13 @@ pub(crate) fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub(crate) struct FakeClock {
-    pub(crate) utc_now: Mutex<DateTime<Utc>>,
+    pub(crate) utc_now: Mutex<Timestamp>,
     pub(crate) instant_now: Mutex<Instant>,
     pub(crate) sleep_calls: Mutex<Vec<Duration>>,
 }
 
 impl FakeClock {
-    pub(crate) fn new(utc_now: DateTime<Utc>) -> Self {
+    pub(crate) fn new(utc_now: Timestamp) -> Self {
         Self {
             utc_now: Mutex::new(utc_now),
             instant_now: Mutex::new(Instant::now()),
@@ -46,7 +46,7 @@ impl FakeClock {
 }
 
 impl SyncClock for FakeClock {
-    fn utc_now(&self) -> DateTime<Utc> {
+    fn utc_now(&self) -> Timestamp {
         *lock_or_recover(&self.utc_now)
     }
 
@@ -58,7 +58,7 @@ impl SyncClock for FakeClock {
         lock_or_recover(&self.sleep_calls).push(duration);
         let mut instant_now = lock_or_recover(&self.instant_now);
         *instant_now += duration;
-        if let Ok(delta) = chrono::Duration::from_std(duration) {
+        if let Ok(delta) = jiff::SignedDuration::try_from(duration) {
             let mut utc_now = lock_or_recover(&self.utc_now);
             *utc_now += delta;
         }
@@ -240,6 +240,7 @@ impl AddressSyncExecutor for FakeAddressSyncExecutor {
                 Err(UserTransactionMonitorError::RateLimited {
                     integration,
                     message: "fake rate limited".to_string(),
+                    http_status: Some(429),
                     retry_after: None,
                 })
             }
@@ -309,10 +310,8 @@ impl AddressDerivationProvider for FakeAddressDerivationProvider {
     }
 }
 
-pub(crate) fn test_utc_now() -> DateTime<Utc> {
-    Utc.timestamp_opt(1_700_000_000, 0)
-        .single()
-        .expect("valid timestamp")
+pub(crate) fn test_utc_now() -> Timestamp {
+    Timestamp::from_second(1_700_000_000).expect("valid timestamp")
 }
 
 pub(crate) fn make_run_context<'a>(clock: &'a dyn SyncClock) -> RunContext<'a> {

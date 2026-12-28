@@ -246,7 +246,7 @@ pub(crate) use transaction_sync::{
     complete_hd_account_discovery, delete_hd_account_chain_sync_state, get_hd_account_sync_bundles,
     get_non_hd_sync_addresses, get_sync_addresses_for_account,
     invalidate_mempool_account_history_coverage, invalidate_mempool_history_coverage,
-    invalidate_mempool_history_proof, load_account_ids_with_pending_txs, load_account_labels,
+    invalidate_mempool_history_proof, load_account_ids_with_pending_txs,
     load_account_mempool_expected_tx_count, load_account_reported_tx_counts,
     load_account_sync_snapshots, load_address_ids_with_activity, load_address_ids_with_pending_txs,
     load_aggregate_sync_snapshot, load_canonical_account_transaction_count_bounded,

@@ -12,7 +12,7 @@ use crate::wallets::{
     DigitalAssetAddressId, IdentitySource, Label, Network, SyncedAssetId, WalletId,
     generate_unique_account_label,
 };
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 
 #[derive(Debug)]
@@ -43,7 +43,7 @@ pub(crate) fn add_ethereum_address(
     network: Network,
     existing_wallet_id: Option<&WalletId>,
     wallet_label: Option<&Label>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<AddEthAddressDbResult, DbError> {
     add_ethereum_address_with_account_label(
         user_id,
@@ -65,14 +65,14 @@ pub(crate) fn add_ethereum_address_with_account_label(
     existing_wallet_id: Option<&WalletId>,
     wallet_label: Option<&Label>,
     account_label: Option<&Label>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<AddEthAddressDbResult, DbError> {
     with_user_db_mut(user_id, |conn| {
         let tx = conn
             .transaction()
             .map_err(|e| db_error_from_sqlite("Failed to start ethereum address transaction", e))?;
 
-        let timestamp = now.to_rfc3339();
+        let timestamp = crate::timestamps::rfc3339(now);
         let normalized = address.normalized();
 
         let wallet_id = match existing_wallet_id {
@@ -205,7 +205,7 @@ pub(crate) fn add_bitcoin_address(
     network: Network,
     existing_wallet_id: Option<&WalletId>,
     wallet_label: Option<&Label>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<AddBtcAddressDbResult, DbError> {
     add_bitcoin_address_with_account_label(
         user_id,
@@ -227,14 +227,14 @@ pub(crate) fn add_bitcoin_address_with_account_label(
     existing_wallet_id: Option<&WalletId>,
     wallet_label: Option<&Label>,
     account_label: Option<&Label>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<AddBtcAddressDbResult, DbError> {
     with_user_db_mut(user_id, |conn| {
         let tx = conn
             .transaction()
             .map_err(|e| db_error_from_sqlite("Failed to start bitcoin address transaction", e))?;
 
-        let timestamp = now.to_rfc3339();
+        let timestamp = crate::timestamps::rfc3339(now);
 
         let wallet_id = match existing_wallet_id {
             Some(id) => {
@@ -362,7 +362,7 @@ mod tests {
         AccountKind, AddressScheme, AddressSourceType, BtcAddress, Label, Network, RawBtcAddress,
         WALLET_LABEL_MAX_LENGTH,
     };
-    use chrono::Utc;
+    use jiff::Timestamp;
 
     fn test_eth_address() -> EthAddress {
         let raw = RawEthAddress::new("0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed".to_string());
@@ -391,7 +391,7 @@ mod tests {
 
         let address = test_eth_address();
         let result =
-            create_eth_wallet_account_fixture(user_id, &address, "My ETH Wallet", Utc::now());
+            create_eth_wallet_account_fixture(user_id, &address, "My ETH Wallet", Timestamp::now());
 
         // Verify wallet, account, and address were created
         let wallets = list_wallets(user_id).expect("should list wallets");
@@ -406,7 +406,8 @@ mod tests {
 
         // First, create a wallet with one ETH address
         let addr1 = test_eth_address();
-        let first = create_eth_wallet_account_fixture(user_id, &addr1, "Multi-Asset", Utc::now());
+        let first =
+            create_eth_wallet_account_fixture(user_id, &addr1, "Multi-Asset", Timestamp::now());
 
         // Now add a second ETH address to the same wallet
         let addr2 = second_eth_address();
@@ -414,7 +415,7 @@ mod tests {
             user_id,
             &addr2,
             first.wallet_id,
-            Utc::now(),
+            Timestamp::now(),
         );
 
         assert_eq!(
@@ -444,7 +445,7 @@ mod tests {
             Network::Mainnet,
             Some(&fake_wallet_id),
             None,
-            Utc::now(),
+            Timestamp::now(),
         );
 
         assert!(result.is_err());
@@ -461,7 +462,7 @@ mod tests {
         setup_test_user(user_id);
 
         let address = test_eth_address();
-        create_eth_wallet_account_fixture(user_id, &address, "Duplicate ETH A", Utc::now());
+        create_eth_wallet_account_fixture(user_id, &address, "Duplicate ETH A", Timestamp::now());
 
         // Try to add the same address again (even to a different wallet)
         let result = add_ethereum_address(
@@ -470,7 +471,7 @@ mod tests {
             Network::Mainnet,
             None,
             Some(&wallet_label("Duplicate ETH B")),
-            Utc::now(),
+            Timestamp::now(),
         );
 
         assert!(result.is_err());
@@ -495,7 +496,7 @@ mod tests {
             Network::Mainnet,
             None,
             Some(&label),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("should create wallet");
 
@@ -518,7 +519,7 @@ mod tests {
             Network::Mainnet,
             None,
             Some(&label),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("should create first address");
 
@@ -529,7 +530,7 @@ mod tests {
             Network::Mainnet,
             Some(&first.wallet_id),
             None,
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("should add to existing wallet");
 
@@ -560,7 +561,7 @@ mod tests {
             Network::Mainnet,
             Some(&fake_wallet_id),
             None,
-            Utc::now(),
+            Timestamp::now(),
         );
 
         assert!(result.is_err());
@@ -583,7 +584,7 @@ mod tests {
             Network::Mainnet,
             None,
             Some(&wallet_label("Duplicate BTC A")),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("first add should succeed");
 
@@ -593,7 +594,7 @@ mod tests {
             Network::Mainnet,
             None,
             Some(&wallet_label("Duplicate BTC B")),
-            Utc::now(),
+            Timestamp::now(),
         );
 
         assert!(result.is_err());
@@ -618,7 +619,7 @@ mod tests {
             Network::Mainnet,
             None,
             Some(&wallet_label("Scheme Wallet")),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("should create wallet");
 

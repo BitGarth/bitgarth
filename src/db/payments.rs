@@ -8,7 +8,7 @@ use crate::payments::types::{
     capability_schema_version_from_storage_json, entitlement_capabilities_storage_json,
 };
 use crate::payments::views::PlanDescriptions;
-use chrono::{DateTime, SecondsFormat, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use std::collections::HashSet;
 use std::str::FromStr;
@@ -17,7 +17,7 @@ const PAYMENT_SUBJECT_ROW_ID: &str = "premium";
 
 pub(crate) fn save_plan_descriptions(
     descriptions: &PlanDescriptions,
-    fetched_at: DateTime<Utc>,
+    fetched_at: Timestamp,
 ) -> Result<(), DbError> {
     let json = serde_json::to_string(descriptions)
         .map_err(|err| DbError::new(format!("serialize payment plan descriptions: {err}")))?;
@@ -28,7 +28,7 @@ pub(crate) fn save_plan_descriptions(
              ON CONFLICT(id) DO UPDATE SET fetched_at_micros = excluded.fetched_at_micros,
                  descriptions_json = excluded.descriptions_json
              WHERE excluded.fetched_at_micros >= payment_plan_descriptions.fetched_at_micros",
-            params![fetched_at.timestamp_micros(), json],
+            params![fetched_at.as_microsecond(), json],
         )
         .map_err(|err| DbError::from_rusqlite_error("save payment plan descriptions", err))?;
         Ok(())
@@ -56,10 +56,10 @@ pub(crate) struct PaymentSubjectRecord {
     pub(crate) entitlement_holder_id: EntitlementHolderId,
     pub(crate) management_secret: Option<PaymentSecret>,
     pub(crate) active_token_history_id: Option<TokenId>,
-    pub(crate) last_refresh_at: Option<DateTime<Utc>>,
+    pub(crate) last_refresh_at: Option<Timestamp>,
     pub(crate) last_refresh_status: Option<String>,
-    pub(crate) last_capability_refresh_at: Option<DateTime<Utc>>,
-    pub(crate) last_successful_capability_refresh_at: Option<DateTime<Utc>>,
+    pub(crate) last_capability_refresh_at: Option<Timestamp>,
+    pub(crate) last_successful_capability_refresh_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,7 +77,7 @@ pub(crate) struct PaymentOrderRecord {
     pub(crate) product_tier: ProductTier,
     pub(crate) amount: PaymentAmount,
     pub(crate) status: PaymentOrderStatus,
-    pub(crate) paid_at: Option<DateTime<Utc>>,
+    pub(crate) paid_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,7 +86,7 @@ pub(crate) struct PaymentOrderHistoryRecord {
     pub(crate) product_tier: ProductTier,
     pub(crate) amount: PaymentAmount,
     pub(crate) status: PaymentOrderStatus,
-    pub(crate) paid_at: Option<DateTime<Utc>>,
+    pub(crate) paid_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,7 +95,7 @@ pub(crate) struct NewPaymentOrderHistoryRecord {
     pub(crate) product_tier: ProductTier,
     pub(crate) amount: PaymentAmount,
     pub(crate) status: PaymentOrderStatus,
-    pub(crate) paid_at: Option<DateTime<Utc>>,
+    pub(crate) paid_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,9 +105,9 @@ pub(crate) struct NewPendingPremiumTransfer {
     pub(crate) imported_active_token: Option<String>,
     pub(crate) imported_token_id: Option<TokenId>,
     pub(crate) imported_subscription_subject_id: Option<SubscriptionSubjectId>,
-    pub(crate) imported_subscription_valid_until: Option<DateTime<Utc>>,
-    pub(crate) imported_token_expires_at: Option<DateTime<Utc>>,
-    pub(crate) imported_token_issued_at: Option<DateTime<Utc>>,
+    pub(crate) imported_subscription_valid_until: Option<Timestamp>,
+    pub(crate) imported_token_expires_at: Option<Timestamp>,
+    pub(crate) imported_token_issued_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -163,17 +163,17 @@ pub(crate) struct PaymentTokenHistoryRecord {
     pub(crate) subscription_subject_id: SubscriptionSubjectId,
     pub(crate) active_token: String,
     pub(crate) entitlement_tier: EntitlementTier,
-    pub(crate) subscription_valid_until: DateTime<Utc>,
-    pub(crate) token_expires_at: DateTime<Utc>,
-    pub(crate) token_issued_at: DateTime<Utc>,
+    pub(crate) subscription_valid_until: Timestamp,
+    pub(crate) token_expires_at: Timestamp,
+    pub(crate) token_issued_at: Timestamp,
     pub(crate) capability_set_id: Option<String>,
     pub(crate) capability_schema_version: u16,
     pub(crate) capabilities_json: Option<String>,
     pub(crate) status: TokenHistoryStatus,
     pub(crate) status_reason: Option<String>,
-    pub(crate) first_seen_at: DateTime<Utc>,
-    pub(crate) last_seen_at: DateTime<Utc>,
-    pub(crate) deactivated_at: Option<DateTime<Utc>>,
+    pub(crate) first_seen_at: Timestamp,
+    pub(crate) last_seen_at: Timestamp,
+    pub(crate) deactivated_at: Option<Timestamp>,
 }
 
 pub(crate) fn load_payment_subject(
@@ -184,7 +184,7 @@ pub(crate) fn load_payment_subject(
 
 pub(crate) fn load_or_create_payment_subject(
     user_id: UserId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<PaymentSubjectRecord, DbError> {
     with_user_db_mut(user_id, |conn| {
         if let Some(record) = query_payment_subject(conn)? {
@@ -230,7 +230,7 @@ pub(crate) fn load_active_token_history(
 pub(crate) fn update_payment_management_secret(
     user_id: UserId,
     management_secret: &PaymentSecret,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
         conn.execute(
@@ -249,7 +249,7 @@ pub(crate) fn update_payment_management_secret(
 pub(crate) fn insert_payment_order(
     user_id: UserId,
     order: &NewPaymentOrder,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
         conn.execute(
@@ -400,7 +400,7 @@ pub(crate) fn load_all_payment_order_history(
 pub(crate) fn upsert_imported_payment_order_history(
     user_id: UserId,
     orders: &[NewPaymentOrderHistoryRecord],
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
         let tx = conn.transaction().map_err(|err| {
@@ -446,7 +446,7 @@ pub(crate) fn upsert_imported_payment_order_history(
 pub(crate) fn cancel_payment_order(
     user_id: UserId,
     order_id: PaymentOrderId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<bool, DbError> {
     with_user_db_mut(user_id, |conn| {
         let rows = conn
@@ -464,8 +464,8 @@ pub(crate) fn mark_payment_order_status(
     user_id: UserId,
     order_id: PaymentOrderId,
     status: PaymentOrderStatus,
-    paid_at: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
+    paid_at: Option<Timestamp>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
         conn.execute(
@@ -486,8 +486,8 @@ pub(crate) fn reconcile_payment_order_status(
     user_id: UserId,
     order_id: PaymentOrderId,
     status: PaymentOrderStatus,
-    paid_at: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
+    paid_at: Option<Timestamp>,
+    now: Timestamp,
 ) -> Result<bool, DbError> {
     with_user_db_mut(user_id, |conn| {
         let rows = conn
@@ -512,8 +512,8 @@ pub(crate) fn reconcile_imported_payment_order_history_status(
     user_id: UserId,
     order_id: PaymentOrderId,
     status: PaymentOrderStatus,
-    paid_at: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
+    paid_at: Option<Timestamp>,
+    now: Timestamp,
 ) -> Result<bool, DbError> {
     with_user_db_mut(user_id, |conn| {
         let rows = conn
@@ -538,8 +538,8 @@ pub(crate) fn store_verified_premium_token(
     user_id: UserId,
     order_id: Option<PaymentOrderId>,
     verified: &VerifiedEntitlementToken,
-    paid_at: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
+    paid_at: Option<Timestamp>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     store_verified_premium_token_with_activation_transition(
         user_id, order_id, verified, paid_at, now,
@@ -551,8 +551,8 @@ pub(crate) fn store_verified_premium_token_with_activation_transition(
     user_id: UserId,
     order_id: Option<PaymentOrderId>,
     verified: &VerifiedEntitlementToken,
-    paid_at: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
+    paid_at: Option<Timestamp>,
+    now: Timestamp,
 ) -> Result<bool, DbError> {
     with_user_db_mut(user_id, |conn| {
         let tx = conn
@@ -675,7 +675,7 @@ pub(crate) fn store_verified_premium_token_with_activation_transition(
 pub(crate) fn record_payment_refresh_status(
     user_id: UserId,
     status: &str,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
         conn.execute(
@@ -697,7 +697,7 @@ pub(crate) fn clear_verified_premium_token(
     history_status: TokenHistoryStatus,
     status_reason: Option<&str>,
     refresh_status: &str,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
         let tx = conn
@@ -758,7 +758,7 @@ pub(crate) fn set_token_history_active_token_for_test(
 }
 
 #[cfg(test)]
-fn set_active_token_test_now() -> DateTime<Utc> {
+fn set_active_token_test_now() -> Timestamp {
     "2026-04-16T12:00:00Z"
         .parse()
         .unwrap_or_else(|_| unreachable!("hardcoded timestamp is valid"))
@@ -824,7 +824,7 @@ pub(crate) fn set_active_token_for_test(
 pub(crate) fn insert_pending_premium_transfer(
     user_id: UserId,
     transfer: &NewPendingPremiumTransfer,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<String, DbError> {
     let id = ulid::Ulid::new().to_string();
     with_user_db_mut(user_id, |conn| {
@@ -895,7 +895,7 @@ pub(crate) fn load_pending_premium_transfer(
 pub(crate) fn mark_pending_premium_transfer_completed(
     user_id: UserId,
     pending_transfer_id: &str,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
         conn.execute(
@@ -918,7 +918,7 @@ pub(crate) fn mark_pending_premium_transfer_failure(
     retryable: bool,
     error_code: &str,
     error_message: &str,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     let status = if retryable {
         "retryable_failure"
@@ -1191,10 +1191,10 @@ fn parse_payment_order_history_row(
 fn parse_optional_timestamp(
     value: Option<&str>,
     field: &'static str,
-) -> Result<Option<DateTime<Utc>>, DbError> {
+) -> Result<Option<Timestamp>, DbError> {
     value
         .map(|raw| {
-            raw.parse::<DateTime<Utc>>()
+            raw.parse::<Timestamp>()
                 .map_err(|err| DbError::new(format!("Invalid payment {field}: {err}")))
         })
         .transpose()
@@ -1236,33 +1236,21 @@ fn parse_token_history_row(
         entitlement_tier: EntitlementTier::from_str(&entitlement_tier_raw).map_err(|err| {
             rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(err))
         })?,
-        subscription_valid_until: subscription_valid_until_raw
-            .parse::<DateTime<Utc>>()
-            .map_err(|err| {
+        subscription_valid_until: subscription_valid_until_raw.parse::<Timestamp>().map_err(
+            |err| {
                 rusqlite::Error::FromSqlConversionFailure(
                     4,
                     rusqlite::types::Type::Text,
                     Box::new(err),
                 )
-            })?,
-        token_expires_at: token_expires_at_raw
-            .parse::<DateTime<Utc>>()
-            .map_err(|err| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    5,
-                    rusqlite::types::Type::Text,
-                    Box::new(err),
-                )
-            })?,
-        token_issued_at: token_issued_at_raw
-            .parse::<DateTime<Utc>>()
-            .map_err(|err| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    6,
-                    rusqlite::types::Type::Text,
-                    Box::new(err),
-                )
-            })?,
+            },
+        )?,
+        token_expires_at: token_expires_at_raw.parse::<Timestamp>().map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(err))
+        })?,
+        token_issued_at: token_issued_at_raw.parse::<Timestamp>().map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(6, rusqlite::types::Type::Text, Box::new(err))
+        })?,
         capability_set_id,
         capability_schema_version,
         capabilities_json,
@@ -1270,14 +1258,14 @@ fn parse_token_history_row(
             rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(err))
         })?,
         status_reason,
-        first_seen_at: first_seen_at_raw.parse::<DateTime<Utc>>().map_err(|err| {
+        first_seen_at: first_seen_at_raw.parse::<Timestamp>().map_err(|err| {
             rusqlite::Error::FromSqlConversionFailure(
                 11,
                 rusqlite::types::Type::Text,
                 Box::new(err),
             )
         })?,
-        last_seen_at: last_seen_at_raw.parse::<DateTime<Utc>>().map_err(|err| {
+        last_seen_at: last_seen_at_raw.parse::<Timestamp>().map_err(|err| {
             rusqlite::Error::FromSqlConversionFailure(
                 12,
                 rusqlite::types::Type::Text,
@@ -1285,7 +1273,7 @@ fn parse_token_history_row(
             )
         })?,
         deactivated_at: deactivated_at_raw
-            .map(|raw| raw.parse::<DateTime<Utc>>())
+            .map(|raw| raw.parse::<Timestamp>())
             .transpose()
             .map_err(|err| {
                 rusqlite::Error::FromSqlConversionFailure(
@@ -1297,8 +1285,8 @@ fn parse_token_history_row(
     })
 }
 
-fn format_timestamp(value: DateTime<Utc>) -> String {
-    value.to_rfc3339_opts(SecondsFormat::Secs, true)
+fn format_timestamp(value: Timestamp) -> String {
+    value.strftime("%FT%TZ").to_string()
 }
 
 #[cfg(all(test, feature = "db-tests"))]
@@ -1311,7 +1299,7 @@ mod tests {
     };
     use std::error::Error;
 
-    fn test_now() -> DateTime<Utc> {
+    fn test_now() -> Timestamp {
         "2026-04-16T12:00:00Z"
             .parse()
             .unwrap_or_else(|_| unreachable!("hardcoded timestamp is valid"))
@@ -2075,7 +2063,7 @@ mod tests {
         store_verified_premium_token(user_id, None, &verified, None, test_now())?;
         let first = load_active_token_history(user_id)?;
 
-        let later: DateTime<Utc> = "2026-04-17T12:00:00Z".parse()?;
+        let later: Timestamp = "2026-04-17T12:00:00Z".parse()?;
         store_verified_premium_token(user_id, None, &verified, None, later)?;
         let second = load_active_token_history(user_id)?;
 

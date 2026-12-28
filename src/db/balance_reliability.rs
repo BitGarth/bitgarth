@@ -3,7 +3,7 @@ use crate::db::error::DbError;
 use crate::models::parse_datetime;
 use crate::transactions::{ChainTipHeight, TransactionCount};
 use crate::wallets::DigitalAssetAccountId;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use std::collections::HashMap;
 
@@ -11,7 +11,7 @@ const ADDRESS_SYNC_SCOPE: &str = "address";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AccountBalanceReliabilityContext {
-    pub(crate) last_successful_sync_date: Option<DateTime<Utc>>,
+    pub(crate) last_successful_sync_date: Option<Timestamp>,
     pub(crate) balance_reliability: BalanceReliability,
     pub(crate) bitcoin_history_coverage:
         Option<crate::db::transaction_sync::BitcoinAccountHistoryCoverage>,
@@ -19,9 +19,9 @@ pub(crate) struct AccountBalanceReliabilityContext {
 }
 
 pub(crate) fn load_latest_successful_sync_date(
-    account_level: Option<DateTime<Utc>>,
-    address_level: Option<DateTime<Utc>>,
-) -> Option<DateTime<Utc>> {
+    account_level: Option<Timestamp>,
+    address_level: Option<Timestamp>,
+) -> Option<Timestamp> {
     match (account_level, address_level) {
         (Some(account_date), Some(address_date)) => Some(account_date.max(address_date)),
         (Some(date), None) | (None, Some(date)) => Some(date),
@@ -30,7 +30,7 @@ pub(crate) fn load_latest_successful_sync_date(
 }
 
 pub(crate) fn derive_account_balance_reliability(
-    last_successful_sync_date: Option<DateTime<Utc>>,
+    last_successful_sync_date: Option<Timestamp>,
     has_active_backfill: bool,
 ) -> BalanceReliability {
     let mut reasons = Vec::new();
@@ -87,7 +87,7 @@ fn load_bitcoin_history_observed_tip(
 fn load_account_integration_last_successful_sync_date(
     conn: &rusqlite::Connection,
     account_id: DigitalAssetAccountId,
-) -> Result<Option<DateTime<Utc>>, DbError> {
+) -> Result<Option<Timestamp>, DbError> {
     let account_id_raw = account_id.to_string();
     let raw: Option<String> = conn
         .query_row(
@@ -116,7 +116,7 @@ fn load_account_integration_last_successful_sync_date(
 fn load_address_last_successful_sync_date(
     conn: &rusqlite::Connection,
     account_id: DigitalAssetAccountId,
-) -> Result<Option<DateTime<Utc>>, DbError> {
+) -> Result<Option<Timestamp>, DbError> {
     let account_id_raw = account_id.to_string();
     let raw: Option<String> = conn
         .query_row(
@@ -177,7 +177,7 @@ fn load_account_has_active_backfill(
 pub(crate) fn load_account_last_successful_sync_date(
     conn: &rusqlite::Connection,
     account_id: DigitalAssetAccountId,
-) -> Result<Option<DateTime<Utc>>, DbError> {
+) -> Result<Option<Timestamp>, DbError> {
     let account_level = load_account_integration_last_successful_sync_date(conn, account_id)?;
     let address_level = load_address_last_successful_sync_date(conn, account_id)?;
     Ok(load_latest_successful_sync_date(
@@ -305,7 +305,7 @@ mod tests {
     use crate::models::UserId;
 
     #[cfg(not(bitgarth_db_unit_only))]
-    fn dt(raw: &str) -> DateTime<Utc> {
+    fn dt(raw: &str) -> Timestamp {
         parse_datetime(raw).expect("valid datetime")
     }
 

@@ -34,11 +34,11 @@ use crate::wallets::{
     BtcAddress, Label, RawBtcAddress, TransactionSortDirection, WALLET_LABEL_MAX_LENGTH,
 };
 use crate::wallets::{DigitalAssetAccountId, Network, SyncedAssetId, TransactionFilters};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::params;
 use ulid::Ulid;
 
-fn dt(s: &str) -> DateTime<Utc> {
+fn dt(s: &str) -> Timestamp {
     parse_datetime(s).expect("valid test datetime")
 }
 
@@ -173,7 +173,7 @@ fn failed_eth_reconciliation_preserves_attempt_and_charges_only_normal_sender() 
         record(
             1,
             ChainTransactionStatus::Confirmed,
-            Some(mined - chrono::Duration::days(1)),
+            Some(mined - jiff::SignedDuration::from_hours(24)),
             None,
             vec![transfer(
                 ProviderTransferKey::normal(),
@@ -254,7 +254,7 @@ fn failed_eth_reconciliation_preserves_attempt_and_charges_only_normal_sender() 
         record(
             8,
             ChainTransactionStatus::Confirmed,
-            Some(mined - chrono::Duration::days(1)),
+            Some(mined - jiff::SignedDuration::from_hours(24)),
             None,
             vec![transfer(
                 ProviderTransferKey::normal(),
@@ -267,7 +267,7 @@ fn failed_eth_reconciliation_preserves_attempt_and_charges_only_normal_sender() 
         record(
             9,
             ChainTransactionStatus::Confirmed,
-            Some(mined + chrono::Duration::days(1)),
+            Some(mined + jiff::SignedDuration::from_hours(24)),
             Some(1),
             vec![
                 transfer(ProviderTransferKey::normal(), 0, &external, &receiver, 400),
@@ -323,7 +323,7 @@ fn failed_eth_reconciliation_preserves_attempt_and_charges_only_normal_sender() 
         ),
         (400, Some(1), 1, 1, Some(1_999))
     );
-    assert_eq!(failed_send.2, mined.to_rfc3339());
+    assert_eq!(failed_send.2, crate::timestamps::rfc3339(mined));
     assert_eq!(
         (
             row(receiver_account.account_id, 2).4,
@@ -363,7 +363,10 @@ fn failed_eth_reconciliation_preserves_attempt_and_charges_only_normal_sender() 
         ),
         (None, Some(1_998))
     );
-    assert_eq!(row(sender_account.account_id, 5).2, seen.to_rfc3339());
+    assert_eq!(
+        row(sender_account.account_id, 5).2,
+        crate::timestamps::rfc3339(seen)
+    );
     assert_eq!(
         (
             row(sender_account.account_id, 6).4,
@@ -480,7 +483,7 @@ fn failed_settled_rows_drive_history_balances_and_year_boundary_reports() {
             account.account_id,
             &address.checksummed(),
             &hash.repeat(64),
-            &dt(at).to_rfc3339(),
+            &crate::timestamps::rfc3339(dt(at)),
             UnsignedAmount::from_u128(1),
             UnsignedAmount::from_u128(balance),
         );
@@ -544,9 +547,9 @@ fn failed_settled_rows_drive_history_balances_and_year_boundary_reports() {
     let report = super::wallet_report::load_wallet_report(
         user_id,
         account.wallet_id,
-        Some(chrono::NaiveDate::from_ymd_opt(2026, 1, 1).expect("date")),
-        Some(chrono::NaiveDate::from_ymd_opt(2026, 1, 1).expect("date")),
-        crate::models::UserTimezone("UTC".parse().expect("timezone")),
+        Some(jiff::civil::Date::new(2026, 1, 1).expect("date")),
+        Some(jiff::civil::Date::new(2026, 1, 1).expect("date")),
+        "UTC".parse().expect("timezone"),
         TransactionCount::from_u32(u32::MAX),
     )
     .expect("report should load");
@@ -620,7 +623,7 @@ fn failure_only_history_has_first_date_and_stable_equal_time_pages() {
             account.account_id,
             &address.checksummed(),
             &hash,
-            &at.to_rfc3339(),
+            &crate::timestamps::rfc3339(at),
             UnsignedAmount::from_u128(400),
             UnsignedAmount::from_u128(1_999),
         );
@@ -658,7 +661,7 @@ fn failure_only_history_has_first_date_and_stable_equal_time_pages() {
 
 fn seed_btc_partial_backfill_fixture(
     user_id: UserId,
-) -> (DigitalAssetAccountId, DateTime<Utc>, DateTime<Utc>) {
+) -> (DigitalAssetAccountId, Timestamp, Timestamp) {
     let (account_id, _, transaction_time, sync_completed) =
         seed_btc_partial_backfill_fixture_with_balance(user_id, 150_000);
     (account_id, transaction_time, sync_completed)
@@ -720,7 +723,7 @@ fn synthetic_failed_bitcoin_row_has_no_delta_and_uses_block_time() {
         .map_err(|err| crate::db::DbError::new(format!("failed Bitcoin row query failed: {err}")))
     })
     .expect("failed Bitcoin row should load");
-    assert_eq!(row, (mined.to_rfc3339(), 0, Some(150_000)));
+    assert_eq!(row, (crate::timestamps::rfc3339(mined), 0, Some(150_000)));
 }
 
 fn seed_btc_partial_backfill_fixture_with_balance(
@@ -729,8 +732,8 @@ fn seed_btc_partial_backfill_fixture_with_balance(
 ) -> (
     DigitalAssetAccountId,
     crate::wallets::WalletId,
-    DateTime<Utc>,
-    DateTime<Utc>,
+    Timestamp,
+    Timestamp,
 ) {
     let transaction_time = dt("2026-01-10T12:00:00Z");
     let sync_started = dt("2026-01-20T09:00:00Z");
@@ -844,7 +847,7 @@ fn bitcoin_ledger_rebuild_visits_each_canonical_account_row_once() {
                 status: ChainTransactionStatus::Confirmed,
                 block_height: Some(i64::from(index) + 1),
                 block_hash: Some(format!("block-{index}")),
-                block_time: Some(observed_at + chrono::Duration::seconds(i64::from(index))),
+                block_time: Some(observed_at + jiff::SignedDuration::from_secs(i64::from(index))),
                 fee_amount: None,
                 inputs: Vec::new(),
                 outputs: vec![SyncTransactionOutputRecord {
@@ -1130,7 +1133,7 @@ fn bitcoin_rebuild_ignores_same_block_parent_from_another_account() {
                 status: ChainTransactionStatus::Confirmed,
                 block_height: Some(101),
                 block_hash: Some("shared-block".to_string()),
-                block_time: Some(observed_at + chrono::Duration::seconds(1)),
+                block_time: Some(observed_at + jiff::SignedDuration::from_secs(1)),
                 fee_amount: Some(0),
                 inputs: vec![SyncTransactionInputRecord {
                     input_index: 0,
@@ -1706,13 +1709,12 @@ fn bitcoin_dated_balance_gate_keeps_rows_and_marks_incomplete_boundaries_unknown
             pages.opening_balance_reliability
         );
 
-        let timezone =
-            crate::models::UserTimezone("UTC".parse().expect("test timezone should parse"));
+        let timezone = "UTC".parse().expect("test timezone should parse");
         let report = super::wallet_report::load_wallet_report(
             user_id,
             wallet_id,
-            Some(chrono::NaiveDate::from_ymd_opt(2026, 1, 5).expect("valid from date")),
-            Some(chrono::NaiveDate::from_ymd_opt(2026, 1, 20).expect("valid to date")),
+            Some(jiff::civil::Date::new(2026, 1, 5).expect("valid from date")),
+            Some(jiff::civil::Date::new(2026, 1, 20).expect("valid to date")),
             timezone,
             TransactionCount::from_u32(u32::MAX),
         )
@@ -1784,9 +1786,9 @@ fn bitcoin_history_cap_marks_limited_and_raising_it_restores_raw_coverage() {
     let report = super::wallet_report::load_wallet_report(
         user_id,
         wallet_id,
-        Some(chrono::NaiveDate::from_ymd_opt(2026, 1, 5).expect("valid from date")),
-        Some(chrono::NaiveDate::from_ymd_opt(2026, 1, 20).expect("valid to date")),
-        crate::models::UserTimezone("UTC".parse().expect("test timezone should parse")),
+        Some(jiff::civil::Date::new(2026, 1, 5).expect("valid from date")),
+        Some(jiff::civil::Date::new(2026, 1, 20).expect("valid to date")),
+        "UTC".parse().expect("test timezone should parse"),
         TransactionCount::from_u32(1),
     )
     .expect("limited report should load");
@@ -1894,7 +1896,7 @@ fn bitcoin_dated_balance_gate_rejects_every_incomplete_coverage_state() {
             for (boundary_kind, requested_boundary_date) in [
                 (
                     NativeBalanceBoundaryKind::Opening,
-                    Some(first_transaction_date + chrono::Duration::days(1)),
+                    Some(first_transaction_date + jiff::SignedDuration::from_hours(24)),
                 ),
                 (
                     NativeBalanceBoundaryKind::Closing,
@@ -1934,7 +1936,7 @@ struct EmptyBitcoinCompletionFixture {
     account_id: DigitalAssetAccountId,
     address_id: crate::wallets::DigitalAssetAddressId,
     wallet_id: crate::wallets::WalletId,
-    publication_at: DateTime<Utc>,
+    publication_at: Timestamp,
 }
 
 fn seed_empty_bitcoin_completion_without_account_success(
@@ -2066,9 +2068,9 @@ fn bitcoin_atomic_empty_completion_without_account_success_stays_provisional() {
     let report = super::wallet_report::load_wallet_report(
         user_id,
         fixture.wallet_id,
-        Some(chrono::NaiveDate::from_ymd_opt(2026, 7, 24).expect("valid report date")),
-        Some(chrono::NaiveDate::from_ymd_opt(2026, 7, 24).expect("valid report date")),
-        crate::models::UserTimezone("UTC".parse().expect("test timezone should parse")),
+        Some(jiff::civil::Date::new(2026, 7, 24).expect("valid report date")),
+        Some(jiff::civil::Date::new(2026, 7, 24).expect("valid report date")),
+        "UTC".parse().expect("test timezone should parse"),
         TransactionCount::from_u32(u32::MAX),
     )
     .expect("canonical empty report should load");
@@ -2089,7 +2091,7 @@ fn bitcoin_account_success_exposes_complete_canonical_zero() {
         user_id,
         fixture.account_id,
         SyncIntegrationId::Mempool,
-        fixture.publication_at + chrono::Duration::seconds(1),
+        fixture.publication_at + jiff::SignedDuration::from_secs(1),
     )
     .expect("account integration success should persist");
 
@@ -2125,9 +2127,9 @@ fn bitcoin_account_success_exposes_complete_canonical_zero() {
     let report = super::wallet_report::load_wallet_report(
         user_id,
         fixture.wallet_id,
-        Some(chrono::NaiveDate::from_ymd_opt(2026, 7, 24).expect("valid report date")),
-        Some(chrono::NaiveDate::from_ymd_opt(2026, 7, 24).expect("valid report date")),
-        crate::models::UserTimezone("UTC".parse().expect("test timezone should parse")),
+        Some(jiff::civil::Date::new(2026, 7, 24).expect("valid report date")),
+        Some(jiff::civil::Date::new(2026, 7, 24).expect("valid report date")),
+        "UTC".parse().expect("test timezone should parse"),
         TransactionCount::from_u32(u32::MAX),
     )
     .expect("canonical empty report should load");
@@ -2175,13 +2177,13 @@ fn bitcoin_report_close_requires_complete_history_through_the_local_end_of_day()
     .expect("account sync should complete");
 
     let report_row = |day| {
-        let date = chrono::NaiveDate::from_ymd_opt(2026, 7, day).expect("valid report date");
+        let date = jiff::civil::Date::new(2026, 7, day).expect("valid report date");
         load_wallet_report(
             user_id,
             fixture.wallet_id,
             Some(date),
             Some(date),
-            crate::models::UserTimezone("Europe/Amsterdam".parse().expect("test timezone")),
+            "Europe/Amsterdam".parse().expect("test timezone"),
             TransactionCount::from_u32(u32::MAX),
         )
         .expect("report loads")
@@ -2235,13 +2237,13 @@ fn bitcoin_report_observations_require_every_address_and_preserve_the_sync_windo
         .expect("second address should insert");
 
     let report_row = || {
-        let date = first_sync.date_naive();
+        let date = crate::timestamps::utc_date(first_sync);
         load_wallet_report(
             user_id,
             wallet_id,
             Some(date),
             Some(date),
-            crate::models::UserTimezone("UTC".parse().expect("test timezone")),
+            "UTC".parse().expect("test timezone"),
             TransactionCount::from_u32(u32::MAX),
         )
         .expect("report should load")
@@ -2255,7 +2257,7 @@ fn bitcoin_report_observations_require_every_address_and_preserve_the_sync_windo
     );
     assert_eq!(partial.last_confirmed_bitcoin, None);
 
-    let second_sync = first_sync + chrono::Duration::days(1);
+    let second_sync = first_sync + jiff::SignedDuration::from_hours(24);
     mark_address_sync_completed_success(
         user_id,
         &AddressSyncSuccess {
@@ -2318,7 +2320,7 @@ fn bitcoin_paused_history_keeps_proof_boundary_but_gates_newer_report_balance() 
         user_id,
         fixture.account_id,
         SyncIntegrationId::Mempool,
-        fixture.publication_at + chrono::Duration::seconds(1),
+        fixture.publication_at + jiff::SignedDuration::from_secs(1),
     )
     .expect("account integration success should persist");
     crate::db::persist_mempool_address_observation_success(
@@ -2328,7 +2330,7 @@ fn bitcoin_paused_history_keeps_proof_boundary_but_gates_newer_report_balance() 
             confirmed_tx_count: TransactionCount::zero(),
             confirmed_balance: Some(ApiConfirmedBalance::from_amount(UnsignedAmount::zero())),
             tip_height: ChainTipHeight::try_new(101).expect("new tip should parse"),
-            observed_at: fixture.publication_at + chrono::Duration::minutes(1),
+            observed_at: fixture.publication_at + jiff::SignedDuration::from_mins(1),
         },
     )
     .expect("new balance observation should persist");
@@ -2357,9 +2359,9 @@ fn bitcoin_paused_history_keeps_proof_boundary_but_gates_newer_report_balance() 
     let report = super::wallet_report::load_wallet_report(
         user_id,
         fixture.wallet_id,
-        Some(chrono::NaiveDate::from_ymd_opt(2026, 7, 24).expect("valid report date")),
-        Some(chrono::NaiveDate::from_ymd_opt(2026, 7, 24).expect("valid report date")),
-        crate::models::UserTimezone("UTC".parse().expect("timezone should parse")),
+        Some(jiff::civil::Date::new(2026, 7, 24).expect("valid report date")),
+        Some(jiff::civil::Date::new(2026, 7, 24).expect("valid report date")),
+        "UTC".parse().expect("timezone should parse"),
         TransactionCount::zero(),
     )
     .expect("paused report should load");
@@ -2379,10 +2381,10 @@ fn bitcoin_later_account_start_or_failure_revokes_consumer_complete() {
         user_id,
         fixture.account_id,
         SyncIntegrationId::Mempool,
-        fixture.publication_at + chrono::Duration::seconds(1),
+        fixture.publication_at + jiff::SignedDuration::from_secs(1),
     )
     .expect("account integration success should persist");
-    let later_started = fixture.publication_at + chrono::Duration::minutes(1);
+    let later_started = fixture.publication_at + jiff::SignedDuration::from_mins(1);
     mark_account_integration_sync_started(
         user_id,
         fixture.account_id,
@@ -2409,7 +2411,7 @@ fn bitcoin_later_account_start_or_failure_revokes_consumer_complete() {
     );
     assert_eq!(pages_after_start.opening_balance_reliability, provisional);
 
-    let failed_at = later_started + chrono::Duration::minutes(1);
+    let failed_at = later_started + jiff::SignedDuration::from_mins(1);
     let run_id = TransactionSyncRunId::new();
     mark_address_sync_started(user_id, fixture.address_id, run_id, later_started)
         .expect("later address sync should start");
@@ -2826,7 +2828,7 @@ fn load_account_transactions_pages_uses_address_success_date_when_completed_acco
     assert_eq!(
         persisted_row,
         (
-            Some(address_completed.to_rfc3339()),
+            Some(crate::timestamps::rfc3339(address_completed)),
             Some("success".to_string())
         )
     );
@@ -3586,7 +3588,7 @@ fn settled_flows_keep_confirmed_and_failed_rows_in_range_and_ignore_status_filte
             account.account_id,
             &address.checksummed(),
             &hash.repeat(64),
-            &dt(at).to_rfc3339(),
+            &crate::timestamps::rfc3339(dt(at)),
             UnsignedAmount::from_u128(1),
             UnsignedAmount::from_u128(balance),
         );

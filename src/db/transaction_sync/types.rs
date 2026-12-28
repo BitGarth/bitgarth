@@ -10,7 +10,7 @@ use crate::transactions::{
 use crate::wallets::{
     AddressScheme, DigitalAssetAccountId, DigitalAssetAddressId, Network, SyncedAssetId,
 };
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,7 +29,7 @@ pub(crate) struct SyncAddress {
     pub(crate) derivation_change: Option<u32>,
     pub(crate) derivation_index: Option<u32>,
     pub(crate) address_scheme: Option<AddressScheme>,
-    pub(crate) last_completed_at: Option<DateTime<Utc>>,
+    pub(crate) last_completed_at: Option<Timestamp>,
     pub(crate) last_result: Option<TransactionSyncResult>,
     pub(crate) last_tip_height: Option<ChainTipHeight>,
     pub(crate) etherscan_transaction_tip_height: Option<ChainTipHeight>,
@@ -46,7 +46,7 @@ pub(crate) struct SyncAddress {
 #[derive(Debug, Clone)]
 pub(crate) struct AccountSyncStateRow {
     pub(crate) account_id: DigitalAssetAccountId,
-    pub(crate) last_scanned_time: Option<DateTime<Utc>>,
+    pub(crate) last_scanned_time: Option<Timestamp>,
     pub(crate) gap_limit: u32,
     pub(crate) last_derived_external_index: Option<u32>,
     pub(crate) last_derived_internal_index: Option<u32>,
@@ -70,8 +70,8 @@ pub(crate) struct MempoolHistoryPageWorkUpdate {
 pub(crate) struct AccountIntegrationSyncStateRow {
     pub(crate) account_id: DigitalAssetAccountId,
     pub(crate) integration_id: SyncIntegrationId,
-    pub(crate) last_started_at: Option<DateTime<Utc>>,
-    pub(crate) last_completed_at: Option<DateTime<Utc>>,
+    pub(crate) last_started_at: Option<Timestamp>,
+    pub(crate) last_completed_at: Option<Timestamp>,
     pub(crate) last_result: Option<AggregateSyncResult>,
     pub(crate) last_error: Option<SyncErrorMessage>,
 }
@@ -168,7 +168,7 @@ pub(crate) struct HdAccountChainSyncStateRow {
     pub(crate) account_id: DigitalAssetAccountId,
     pub(crate) derivation_change: u32,
     pub(crate) frontier_state: HdAccountChainSyncState,
-    pub(crate) updated_at: DateTime<Utc>,
+    pub(crate) updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone)]
@@ -206,7 +206,7 @@ pub(crate) struct SyncTransactionRecord {
     pub(crate) status: ChainTransactionStatus,
     pub(crate) block_height: Option<i64>,
     pub(crate) block_hash: Option<String>,
-    pub(crate) block_time: Option<DateTime<Utc>>,
+    pub(crate) block_time: Option<Timestamp>,
     pub(crate) fee_amount: Option<i64>,
     pub(crate) inputs: Vec<SyncTransactionInputRecord>,
     pub(crate) outputs: Vec<SyncTransactionOutputRecord>,
@@ -254,7 +254,7 @@ pub(crate) struct SyncAccountTransactionRecord {
     pub(crate) status: ChainTransactionStatus,
     pub(crate) block_height: Option<i64>,
     pub(crate) block_hash: Option<String>,
-    pub(crate) block_time: Option<DateTime<Utc>>,
+    pub(crate) block_time: Option<Timestamp>,
     pub(crate) fee_amount: Option<UnsignedAmount>,
     pub(crate) nonce: Option<i64>,
     pub(crate) transfers: Vec<SyncAccountTransferRecord>,
@@ -285,8 +285,8 @@ pub(crate) struct TransactionSyncReconcileSummary {
 pub(crate) struct AddressSyncSuccess {
     pub(crate) address_id: DigitalAssetAddressId,
     pub(crate) run_id: TransactionSyncRunId,
-    pub(crate) started_at: DateTime<Utc>,
-    pub(crate) completed_at: DateTime<Utc>,
+    pub(crate) started_at: Timestamp,
+    pub(crate) completed_at: Timestamp,
     pub(crate) last_tip_height: ChainTipHeight,
     pub(crate) new_tx_count: TransactionCount,
     pub(crate) updated_tx_count: TransactionCount,
@@ -296,12 +296,12 @@ pub(crate) struct AddressSyncSuccess {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AddressApiConfirmedBalanceRow {
     pub(crate) address_id: DigitalAssetAddressId,
-    pub(crate) observed_at: Option<DateTime<Utc>>,
+    pub(crate) observed_at: Option<Timestamp>,
     pub(crate) api_confirmed_balance: Option<ApiConfirmedBalance>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ChainTipStateRow {
     pub(crate) chain_tip_height: ChainTipHeight,
-    pub(crate) updated_at: DateTime<Utc>,
+    pub(crate) updated_at: Timestamp,
 }

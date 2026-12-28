@@ -1,6 +1,6 @@
 use super::error::DbError;
 use crate::models::UserId;
-use chrono::Utc;
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 
 pub(crate) fn any_price_fetching_enabled() -> Result<bool, DbError> {
@@ -42,7 +42,7 @@ pub(crate) fn set_price_fetching_enabled_with_transition(
     user_id: UserId,
     enabled: bool,
 ) -> Result<bool, DbError> {
-    let now = Utc::now().to_rfc3339();
+    let now = crate::timestamps::rfc3339(Timestamp::now());
     super::with_db_mut(|conn| {
         conn.execute("BEGIN IMMEDIATE", [])
             .map_err(|e| DbError::from_rusqlite_error("begin set_price_fetching_enabled", e))?;
@@ -107,7 +107,7 @@ mod tests {
 
     fn insert_user() -> UserId {
         let user_id = UserId::new();
-        let now = Utc::now().to_rfc3339();
+        let now = crate::timestamps::rfc3339(Timestamp::now());
         with_db_mut(|conn| {
             conn.execute(
                 "INSERT INTO users (user_id, username, created_at, updated_at)

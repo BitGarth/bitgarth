@@ -5,8 +5,8 @@ use super::types::{
     EntitlementHolderId, EntitlementSource, FeatureEntitlements, TokenClaims,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use jiff::Timestamp;
 #[cfg(all(test, not(bitgarth_db_unit_only)))]
 use once_cell::sync::Lazy;
 use sha2::{Digest, Sha256};
@@ -60,7 +60,7 @@ pub(crate) fn expected_signing_key_hash() -> Result<String, EntitlementTokenErro
 pub(crate) fn verify_entitlement_token(
     compact_token: &str,
     expected_holder_id: EntitlementHolderId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<VerifiedEntitlementToken, EntitlementTokenError> {
     let (encoded_claims, encoded_signature) = compact_token
         .split_once('.')
@@ -108,7 +108,7 @@ pub(crate) fn verify_entitlement_token(
 pub(crate) fn verify_premium_token(
     compact_token: &str,
     expected_holder_id: EntitlementHolderId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<VerifiedEntitlementToken, EntitlementTokenError> {
     verify_entitlement_token(compact_token, expected_holder_id, now)
 }
@@ -150,7 +150,7 @@ fn validate_claims(
     claims: &TokenClaims,
     claims_bytes: &[u8],
     expected_holder_id: EntitlementHolderId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), EntitlementTokenError> {
     if claims.entitlement_holder_id != expected_holder_id {
         return Err(EntitlementTokenError::WrongEntitlementHolder);
@@ -245,7 +245,7 @@ mod tests {
             .unwrap_or_else(|_| unreachable!("hardcoded holder id is valid"))
     }
 
-    fn now() -> DateTime<Utc> {
+    fn now() -> Timestamp {
         "2026-04-16T12:00:00Z"
             .parse()
             .unwrap_or_else(|_| unreachable!("hardcoded timestamp is valid"))
@@ -297,7 +297,7 @@ mod tests {
     fn verify_test_token(
         token: &str,
         expected_holder_id: EntitlementHolderId,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<VerifiedEntitlementToken, PremiumTokenError> {
         let (encoded_claims, encoded_signature) = token
             .split_once('.')

@@ -9,8 +9,8 @@ use crate::transactions::{
     TransactionCount, TransactionSyncResult, TransactionSyncRunId, TransactionSyncScope,
 };
 use crate::wallets::{DigitalAssetAccountId, DigitalAssetAddressId};
-use chrono::{DateTime, Utc};
-use std::collections::{HashMap, HashSet};
+use jiff::Timestamp;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -40,17 +40,17 @@ pub(crate) enum SyncPlannerPriorityTier {
 }
 
 pub(crate) fn is_balance_refresh_fresh(
-    last_completed_at: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
+    last_completed_at: Option<Timestamp>,
+    now: Timestamp,
 ) -> bool {
     let Some(last_completed_at) = last_completed_at else {
         return false;
     };
-    let elapsed = now.signed_duration_since(last_completed_at);
-    if elapsed.num_seconds() < 0 {
+    let elapsed = now.duration_since(last_completed_at);
+    if elapsed.as_secs() < 0 {
         return true;
     }
-    match elapsed.to_std() {
+    match std::time::Duration::try_from(elapsed) {
         Ok(elapsed_std) => elapsed_std < BALANCE_REFRESH_TTL,
         Err(_) => false,
     }
@@ -60,8 +60,8 @@ pub(crate) fn is_balance_refresh_fresh(
 pub(crate) fn is_successful_balance_refresh_fresh(
     source: TriggerSource,
     last_result: Option<TransactionSyncResult>,
-    last_completed_at: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
+    last_completed_at: Option<Timestamp>,
+    now: Timestamp,
 ) -> bool {
     !matches!(source, TriggerSource::ManualInternal)
         && matches!(last_result, Some(TransactionSyncResult::Success))
@@ -69,7 +69,7 @@ pub(crate) fn is_successful_balance_refresh_fresh(
 }
 
 pub(crate) trait SyncClock: Send + Sync {
-    fn utc_now(&self) -> DateTime<Utc>;
+    fn utc_now(&self) -> Timestamp;
     fn instant_now(&self) -> Instant;
     fn sleep(&self, duration: Duration);
 }
@@ -77,8 +77,8 @@ pub(crate) trait SyncClock: Send + Sync {
 pub(super) struct SystemSyncClock;
 
 impl SyncClock for SystemSyncClock {
-    fn utc_now(&self) -> DateTime<Utc> {
-        Utc::now()
+    fn utc_now(&self) -> Timestamp {
+        Timestamp::now()
     }
 
     fn instant_now(&self) -> Instant {
@@ -95,7 +95,7 @@ pub(crate) struct RunContext<'a> {
     pub(crate) user_id: UserId,
     pub(crate) run_id: TransactionSyncRunId,
     pub(crate) source: TriggerSource,
-    pub(crate) started_at: DateTime<Utc>,
+    pub(crate) started_at: Timestamp,
     pub(crate) clock: &'a dyn SyncClock,
 }
 
@@ -139,7 +139,6 @@ pub(crate) struct SyncRunPreload {
     pub(crate) settings: UserSettings,
     pub(crate) historical_backfill_enabled: bool,
     pub(crate) historical_backfill_transactions_per_account: u32,
-    pub(crate) account_labels: HashMap<DigitalAssetAccountId, String>,
     pub(crate) known_activity_address_ids: HashSet<DigitalAssetAddressId>,
     pub(crate) pending_address_ids: HashSet<DigitalAssetAddressId>,
     pub(crate) bitcoin_history_repair_account_ids: HashSet<DigitalAssetAccountId>,
@@ -186,7 +185,7 @@ pub(crate) struct SyncIterationResult {
     pub(crate) updated_tx_count: TransactionCount,
     pub(crate) coverage_invalidation: crate::db::CoverageInvalidationTargets,
     pub(crate) tip_height: ChainTipHeight,
-    pub(crate) completed_at: DateTime<Utc>,
+    pub(crate) completed_at: Timestamp,
     pub(crate) has_more_work: bool,
     pub(crate) early_exited: bool,
     pub(crate) observed_activity: bool,
@@ -200,7 +199,7 @@ pub(crate) struct SyncIterationResult {
 }
 
 impl SyncIterationResult {
-    pub(crate) fn exhausted(tip_height: ChainTipHeight, completed_at: DateTime<Utc>) -> Self {
+    pub(crate) fn exhausted(tip_height: ChainTipHeight, completed_at: Timestamp) -> Self {
         Self {
             new_tx_count: TransactionCount::zero(),
             updated_tx_count: TransactionCount::zero(),
@@ -225,7 +224,7 @@ pub(crate) struct IntegrationSyncPlan {
 #[derive(Clone, Copy)]
 pub(crate) struct IntegrationIterationContext<'a> {
     pub(crate) run: RunContext<'a>,
-    pub(crate) now_utc: DateTime<Utc>,
+    pub(crate) now_utc: Timestamp,
     pub(crate) now_instant: Instant,
     pub(crate) address: &'a crate::db::SyncAddress,
     pub(crate) clients: SyncClients<'a>,
@@ -284,10 +283,10 @@ pub(crate) struct UserTransactionMonitorScheduleHint {
 }
 
 impl UserTransactionMonitorScheduleHint {
-    pub(crate) fn next_due_at_utc(self, now_utc: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        chrono::Duration::from_std(self.interval)
+    pub(crate) fn next_due_at_utc(self, now_utc: Timestamp) -> Option<Timestamp> {
+        jiff::SignedDuration::try_from(self.interval)
             .ok()
-            .and_then(|delta| now_utc.checked_add_signed(delta))
+            .and_then(|delta| now_utc.checked_add(delta).ok())
     }
 }
 
@@ -358,6 +357,7 @@ pub(crate) struct UserTransactionMonitorSummary {
     pub(crate) pagination_cache_hits: u64,
     pub(crate) total_api_calls: u64,
     pub(crate) rate_limited: Vec<RateLimitedIntegration>,
+    pub(super) failure_counts: BTreeMap<&'static str, u32>,
     pub(crate) failure_error: Option<SyncErrorMessage>,
     pub(crate) bitcoin_history_repair_failure_error: Option<SyncErrorMessage>,
     pub(crate) schedule_hint: UserTransactionMonitorScheduleHint,
@@ -398,7 +398,6 @@ pub(crate) fn raw_sync_run_trigger_kind(
 #[cfg(all(test, not(bitgarth_db_unit_only)))]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     #[test]
     fn schedule_hint_prioritizes_rate_limit_block_deadline() {
@@ -476,9 +475,8 @@ mod tests {
 
     #[test]
     fn schedule_hint_computes_next_due_timestamp() {
-        let now = Utc
-            .with_ymd_and_hms(2026, 3, 13, 12, 0, 0)
-            .single()
+        let now = "2026-03-13T12:00:00Z"
+            .parse::<Timestamp>()
             .expect("test time should be valid");
         let hint = UserTransactionMonitorScheduleHint {
             interval: Duration::from_secs(90),
@@ -492,8 +490,8 @@ mod tests {
 
         assert_eq!(
             next_due,
-            Utc.with_ymd_and_hms(2026, 3, 13, 12, 1, 30)
-                .single()
+            "2026-03-13T12:01:30Z"
+                .parse::<Timestamp>()
                 .expect("test time should be valid")
         );
     }
@@ -514,17 +512,16 @@ mod tests {
 
     #[test]
     fn balance_refresh_freshness_uses_configured_ttl() {
-        let now = Utc
-            .with_ymd_and_hms(2026, 5, 4, 12, 0, 0)
-            .single()
+        let now = "2026-05-04T12:00:00Z"
+            .parse::<Timestamp>()
             .expect("test time should be valid");
 
         assert!(is_balance_refresh_fresh(
-            Some(now - chrono::Duration::from_std(BALANCE_REFRESH_TTL / 2).unwrap()),
+            Some(now - jiff::SignedDuration::try_from(BALANCE_REFRESH_TTL / 2).unwrap()),
             now
         ));
         assert!(!is_balance_refresh_fresh(
-            Some(now - chrono::Duration::from_std(BALANCE_REFRESH_TTL).unwrap()),
+            Some(now - jiff::SignedDuration::try_from(BALANCE_REFRESH_TTL).unwrap()),
             now
         ));
         assert!(!is_balance_refresh_fresh(None, now));
@@ -532,11 +529,10 @@ mod tests {
 
     #[test]
     fn manual_sync_never_treats_a_balance_as_fresh() {
-        let now = Utc
-            .with_ymd_and_hms(2026, 5, 4, 12, 0, 0)
-            .single()
+        let now = "2026-05-04T12:00:00Z"
+            .parse::<Timestamp>()
             .expect("test time should be valid");
-        let just_now = Some(now - chrono::Duration::minutes(1));
+        let just_now = Some(now - jiff::SignedDuration::from_mins(1));
         let success = Some(TransactionSyncResult::Success);
 
         assert!(is_successful_balance_refresh_fresh(

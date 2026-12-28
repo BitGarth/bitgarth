@@ -8,7 +8,7 @@ use crate::integrations::mempool::MempoolAddressTransaction;
 use crate::models::UserId;
 use crate::transactions::{ChainTipHeight, SyncErrorMessage, TransactionCount, TxHash};
 use crate::wallets::DigitalAssetAddressId;
-use chrono::Utc;
+use jiff::Timestamp;
 use rusqlite::params;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::str::FromStr;
@@ -346,7 +346,10 @@ pub(crate) fn restart_strict_mempool_history_scan(
                      mempool_history_scan_start_run_id = NULL,
                      updated_at = ?1
                  WHERE scope = 'address' AND address_id = ?2",
-                params![Utc::now().to_rfc3339(), address_id.to_string()],
+                params![
+                    crate::timestamps::rfc3339(Timestamp::now()),
+                    address_id.to_string()
+                ],
             )
             .map_err(|err| {
                 DbError::new(format!(

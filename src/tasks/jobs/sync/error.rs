@@ -11,6 +11,7 @@ pub(crate) enum UserTransactionMonitorError {
     InvalidConfiguredBaseUrl(String),
     InvalidDefaultBaseUrl(String),
     MissingEtherscanApiKey,
+    HistoryRepairInProgress,
     UnsupportedEthereumNetwork(Network),
     Http(String),
     UpstreamStatus {
@@ -20,10 +21,11 @@ pub(crate) enum UserTransactionMonitorError {
     },
     RateLimited {
         integration: String,
+        http_status: Option<u16>,
         retry_after: Option<std::time::Duration>,
         message: String,
     },
-    Etherscan(String),
+    Etherscan(EtherscanError),
     Parse(String),
     Deserialize {
         url: String,
@@ -52,6 +54,9 @@ impl std::fmt::Display for UserTransactionMonitorError {
                     crate::transactions::MISSING_ETHERSCAN_API_KEY_ERROR
                 )
             }
+            UserTransactionMonitorError::HistoryRepairInProgress => {
+                f.write_str("Bitcoin history correctness repair is in progress")
+            }
             UserTransactionMonitorError::UnsupportedEthereumNetwork(network) => {
                 write!(
                     f,
@@ -75,10 +80,9 @@ impl std::fmt::Display for UserTransactionMonitorError {
             }
             UserTransactionMonitorError::RateLimited {
                 integration,
-                retry_after,
                 message,
+                ..
             } => {
-                let _ = retry_after;
                 write!(
                     f,
                     "Rate limit reached for integration {}: {}",
@@ -120,11 +124,14 @@ impl UserTransactionMonitorError {
     pub(crate) fn log_category(&self) -> &'static str {
         match self {
             Self::Db(_) => "database",
+            Self::HistoryRepairInProgress => "history_repair_in_progress",
             Self::InvalidConfiguredBaseUrl(_)
             | Self::InvalidDefaultBaseUrl(_)
             | Self::MissingEtherscanApiKey
             | Self::UnsupportedEthereumNetwork(_) => "configuration",
             Self::Http(_) => "request",
+            Self::Etherscan(EtherscanError::Http { .. }) => "request",
+            Self::Etherscan(EtherscanError::Deserialize { .. }) => "invalid_data",
             Self::UpstreamStatus { .. } | Self::Etherscan(_) => "provider",
             Self::RateLimited { .. } => "rate_limit",
             Self::Parse(_) | Self::Deserialize { .. } => "invalid_data",
@@ -135,6 +142,7 @@ impl UserTransactionMonitorError {
     pub(crate) fn counts_as_address_failure(&self) -> bool {
         match self {
             Self::Db(_)
+            | Self::HistoryRepairInProgress
             | Self::InvalidConfiguredBaseUrl(_)
             | Self::InvalidDefaultBaseUrl(_)
             | Self::MissingEtherscanApiKey
@@ -190,12 +198,18 @@ impl From<EtherscanError> for UserTransactionMonitorError {
         if value.is_rate_limited() {
             return UserTransactionMonitorError::RateLimited {
                 integration: "etherscan".to_string(),
+                // API-level throttling can arrive in a successful envelope without an HTTP error.
+                http_status: match &value {
+                    EtherscanError::UpstreamStatus { status, .. } => Some(*status),
+                    EtherscanError::ApiError { http_status, .. } => Some(*http_status),
+                    _ => None,
+                },
                 message: value.to_string(),
                 retry_after: None,
             };
         }
 
-        UserTransactionMonitorError::Etherscan(value.to_string())
+        UserTransactionMonitorError::Etherscan(value)
     }
 }
 
@@ -209,6 +223,7 @@ impl From<MempoolError> for UserTransactionMonitorError {
                 response_body,
             } => UserTransactionMonitorError::RateLimited {
                 integration: "mempool".to_string(),
+                http_status: Some(429),
                 message: MempoolError::RateLimited {
                     url,
                     retry_after,
@@ -261,6 +276,20 @@ mod tests {
             error.to_string(),
             "Sync HTTP request failed: Etherscan HTTP error for https://api.etherscan.io/v2/api?apikey=***REDACTED***: timeout"
         );
+    }
+
+    #[test]
+    fn etherscan_envelope_throttle_retains_the_observed_http_status() {
+        for status in [200, 202] {
+            let error = UserTransactionMonitorError::from(EtherscanError::ApiError {
+                http_status: status,
+                status: "0".to_owned(),
+                message: "Max rate limit reached".to_owned(),
+            });
+            assert!(matches!(error, UserTransactionMonitorError::RateLimited {
+                http_status: Some(actual), ..
+            } if actual == status));
+        }
     }
 
     #[test]

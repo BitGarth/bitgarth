@@ -1,7 +1,5 @@
 #[cfg(feature = "server")]
-use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
-#[cfg(feature = "server")]
-use chrono_tz::Tz;
+use jiff::{Timestamp, civil::DateTime};
 #[cfg(feature = "server")]
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -31,10 +29,10 @@ pub(crate) enum BoundaryKind {
 pub(crate) struct PriceOverride {
     pub(crate) subject: PriceSubject,
     pub(crate) quote_currency: CurrencyCode,
-    pub(crate) price_time_utc: DateTime<Utc>,
+    pub(crate) price_time_utc: Timestamp,
     pub(crate) price: Decimal,
     pub(crate) source_note: Option<String>,
-    pub(crate) updated_at: DateTime<Utc>,
+    pub(crate) updated_at: Timestamp,
 }
 
 #[cfg(feature = "server")]
@@ -42,7 +40,7 @@ pub(crate) struct PriceOverride {
 pub(crate) struct NewPriceOverride {
     pub(crate) subject: PriceSubject,
     pub(crate) quote_currency: CurrencyCode,
-    pub(crate) price_time_utc: DateTime<Utc>,
+    pub(crate) price_time_utc: Timestamp,
     pub(crate) price: Decimal,
     pub(crate) source_note: Option<String>,
 }
@@ -51,9 +49,9 @@ pub(crate) struct NewPriceOverride {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum OverrideLookup {
     SameDayLatestAtOrBefore {
-        at: DateTime<Utc>,
-        local_day_start_utc: DateTime<Utc>,
-        next_local_day_start_utc: DateTime<Utc>,
+        at: Timestamp,
+        local_day_start_utc: Timestamp,
+        next_local_day_start_utc: Timestamp,
     },
 }
 
@@ -131,28 +129,29 @@ pub(crate) fn validate_source_note(
 pub(crate) fn local_timestamp_to_utc(
     local_timestamp: &str,
     timezone: UserTimezone,
-) -> Result<DateTime<Utc>, PriceOverrideValidationError> {
-    if let Ok(instant) = DateTime::parse_from_rfc3339(local_timestamp) {
-        if instant.timestamp_subsec_nanos() != 0 {
+) -> Result<Timestamp, PriceOverrideValidationError> {
+    if let Ok(instant) = local_timestamp.parse::<Timestamp>() {
+        if instant.subsec_nanosecond() != 0 {
             return Err(PriceOverrideValidationError::InvalidLocalTimestamp(
                 local_timestamp.to_owned(),
             ));
         }
-        return Ok(instant.with_timezone(&Utc));
+        return Ok(instant);
     }
-    let naive =
-        NaiveDateTime::parse_from_str(local_timestamp, "%Y-%m-%dT%H:%M:%S").map_err(|_| {
-            PriceOverrideValidationError::InvalidLocalTimestamp(local_timestamp.to_string())
-        })?;
-    let tz: Tz = timezone.into();
-    match tz.from_local_datetime(&naive) {
-        chrono::LocalResult::Single(value) => Ok(value.with_timezone(&Utc)),
-        chrono::LocalResult::Ambiguous(_, _) => Err(
+    let naive = DateTime::strptime("%Y-%m-%dT%H:%M:%S", local_timestamp).map_err(|_| {
+        PriceOverrideValidationError::InvalidLocalTimestamp(local_timestamp.to_string())
+    })?;
+    let local = timezone.zone().to_ambiguous_timestamp(naive);
+    match local.offset() {
+        jiff::tz::AmbiguousOffset::Unambiguous { .. } => local.unambiguous().map_err(|_| {
+            PriceOverrideValidationError::InvalidLocalTimestamp(local_timestamp.to_owned())
+        }),
+        jiff::tz::AmbiguousOffset::Fold { .. } => Err(
             PriceOverrideValidationError::AmbiguousLocalTimestamp(local_timestamp.to_string()),
         ),
-        chrono::LocalResult::None => Err(PriceOverrideValidationError::NonexistentLocalTimestamp(
-            local_timestamp.to_string(),
-        )),
+        jiff::tz::AmbiguousOffset::Gap { .. } => Err(
+            PriceOverrideValidationError::NonexistentLocalTimestamp(local_timestamp.to_string()),
+        ),
     }
 }
 
@@ -161,7 +160,7 @@ pub(crate) fn report_boundary_utc(
     date: ReportDateParam,
     boundary: BoundaryKind,
     timezone: UserTimezone,
-) -> Result<DateTime<Utc>, PriceOverrideValidationError> {
+) -> Result<Timestamp, PriceOverrideValidationError> {
     let kind = match boundary {
         BoundaryKind::Opening => crate::report_dates::DateBoundaryKind::StartOfDay,
         BoundaryKind::Closing => crate::report_dates::DateBoundaryKind::EndOfDay,
@@ -182,10 +181,9 @@ pub(crate) fn price_subject_sort_key(subject: &PriceSubject) -> String {
 #[cfg(all(test, feature = "server", not(bitgarth_db_unit_only)))]
 mod tests {
     use super::*;
-    use chrono::{Datelike, Timelike};
 
     fn tz(name: &str) -> UserTimezone {
-        UserTimezone(name.parse().expect("valid timezone"))
+        name.parse().expect("valid timezone")
     }
 
     #[test]
@@ -247,6 +245,7 @@ mod tests {
     fn local_timestamp_to_utc_uses_user_timezone() {
         let utc = local_timestamp_to_utc("2025-01-01T00:00:00", tz("America/New_York"))
             .expect("valid local time");
+        let utc = jiff::tz::Offset::UTC.to_datetime(utc);
         assert_eq!(utc.year(), 2025);
         assert_eq!(utc.month(), 1);
         assert_eq!(utc.day(), 1);
@@ -254,20 +253,36 @@ mod tests {
     }
 
     #[test]
+    fn price_times_require_an_offset_during_a_repeated_hour_and_reject_gaps() {
+        let zone = tz("Europe/Amsterdam");
+        assert!(matches!(
+            local_timestamp_to_utc("2026-03-29T02:30:00", zone),
+            Err(PriceOverrideValidationError::NonexistentLocalTimestamp(_))
+        ));
+        assert!(matches!(
+            local_timestamp_to_utc("2026-10-25T02:30:00", zone),
+            Err(PriceOverrideValidationError::AmbiguousLocalTimestamp(_))
+        ));
+        let first = local_timestamp_to_utc("2026-10-25T02:30:00+02:00", zone).unwrap();
+        let second = local_timestamp_to_utc("2026-10-25T02:30:00+01:00", zone).unwrap();
+        assert_eq!(second.duration_since(first).as_hours(), 1);
+    }
+
+    #[test]
     fn report_boundary_utc_uses_opening_and_closing_local_times() {
         let date = ReportDateParam::from_naive_date(
-            chrono::NaiveDate::from_ymd_opt(2025, 1, 1).expect("valid date"),
+            jiff::civil::Date::new(2025, 1, 1).expect("valid date"),
         );
         let opening = report_boundary_utc(date, BoundaryKind::Opening, tz("Europe/Amsterdam"))
             .expect("opening");
         let closing = report_boundary_utc(date, BoundaryKind::Closing, tz("Europe/Amsterdam"))
             .expect("closing");
         assert_eq!(
-            opening.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            opening.strftime("%FT%TZ").to_string(),
             "2024-12-31T23:00:00Z"
         );
         assert_eq!(
-            closing.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            closing.strftime("%FT%TZ").to_string(),
             "2025-01-01T22:59:59Z"
         );
     }
@@ -275,15 +290,16 @@ mod tests {
     #[test]
     fn report_boundaries_accept_santiago_midnight_transitions() {
         let spring = ReportDateParam::from_naive_date(
-            chrono::NaiveDate::from_ymd_opt(2026, 9, 6).expect("valid date"),
+            jiff::civil::Date::new(2026, 9, 6).expect("valid date"),
         );
         let fall = ReportDateParam::from_naive_date(
-            chrono::NaiveDate::from_ymd_opt(2026, 4, 4).expect("valid date"),
+            jiff::civil::Date::new(2026, 4, 4).expect("valid date"),
         );
         assert_eq!(
             report_boundary_utc(spring, BoundaryKind::Opening, tz("America/Santiago"))
                 .expect("spring opening")
-                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                .strftime("%FT%TZ")
+                .to_string(),
             "2026-09-06T04:00:00Z"
         );
         assert!(report_boundary_utc(fall, BoundaryKind::Closing, tz("America/Santiago")).is_ok());
@@ -322,7 +338,7 @@ mod tests {
 
     #[test]
     fn override_lookup_same_day_constructs() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let lookup = OverrideLookup::SameDayLatestAtOrBefore {
             at: now,
             local_day_start_utc: now,

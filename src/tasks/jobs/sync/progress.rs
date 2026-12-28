@@ -82,7 +82,7 @@ fn estimate_first_sync_tx_count(
     }) {
         Ok(estimate) => estimate,
         Err(error) => {
-            tracing::warn!(target: "wallet_sync", run_id = %run.run_id, failure_kind = error.log_category(), "transactions sync: preflight failed");
+            tracing::warn!(target: "wallet_sync", run_id = %run.run_id, address_id = %address.address_id, provider = integration, failure_kind = error.log_category(), "sync continued without an initial transaction count estimate");
             None
         }
     }

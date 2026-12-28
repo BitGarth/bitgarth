@@ -2,7 +2,7 @@ use crate::db::error::DbError;
 use crate::db::user_db::with_user_db_mut;
 use crate::models::UserId;
 use crate::transactions::TxHash;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::params;
 use serde_json::Value;
 use ulid::Ulid;
@@ -170,7 +170,7 @@ pub(crate) struct RecordRawParseAttemptRequest {
     pub(crate) parser_version: ParserVersion,
     pub(crate) status: RawParseAttemptStatus,
     pub(crate) error_message: Option<ParseFailureMessage>,
-    pub(crate) attempted_at: DateTime<Utc>,
+    pub(crate) attempted_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,8 +222,8 @@ pub(crate) fn record_raw_parse_attempt(
                 request.parser_version.as_str(),
                 request.status.as_db_value(),
                 request.error_message.as_ref().map(ParseFailureMessage::as_str),
-                request.attempted_at.to_rfc3339(),
-                request.attempted_at.to_rfc3339(),
+                crate::timestamps::rfc3339(request.attempted_at),
+                crate::timestamps::rfc3339(request.attempted_at),
             ],
         )
         .map_err(|err| {

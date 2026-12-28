@@ -15,8 +15,8 @@ use crate::transactions::{
     SyncIntegrationId,
 };
 use crate::wallets::{DigitalAssetAccountId, DigitalAssetAddressId, Network, SyncedAssetId};
-use chrono::{DateTime, Utc};
 use dioxus::logger::tracing;
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use ulid::Ulid;
@@ -33,7 +33,7 @@ pub(crate) struct BitcoinHdDiscoveryPublication {
     pub(crate) external_last_index: Option<u32>,
     pub(crate) internal_last_index: Option<u32>,
     pub(crate) completed_tip: ChainTipHeight,
-    pub(crate) completed_at: DateTime<Utc>,
+    pub(crate) completed_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -41,7 +41,7 @@ pub(crate) struct BitcoinAccountCompletionPublication {
     pub(crate) account_id: DigitalAssetAccountId,
     pub(crate) final_address_proof: Option<BitcoinAddressProofPublication>,
     pub(crate) completed_hd_discovery: Option<BitcoinHdDiscoveryPublication>,
-    pub(crate) observed_at: DateTime<Utc>,
+    pub(crate) observed_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,8 +49,8 @@ pub(super) struct LedgerBuildEntry {
     pub(super) chain_transaction_id: String,
     pub(super) tx_hash: String,
     pub(super) status: ChainTransactionStatus,
-    pub(super) occurred_at: DateTime<Utc>,
-    pub(super) first_seen_at: DateTime<Utc>,
+    pub(super) occurred_at: Timestamp,
+    pub(super) first_seen_at: Timestamp,
     pub(super) block_height: Option<i64>,
     pub(super) nonce: Option<i64>,
     pub(super) min_transfer_index: Option<i64>,
@@ -109,10 +109,10 @@ pub(super) struct AggregatedAccountTx {
     tx_hash: String,
     status: ChainTransactionStatus,
     block_height: Option<i64>,
-    block_time: Option<DateTime<Utc>>,
+    block_time: Option<Timestamp>,
     nonce: Option<i64>,
-    first_seen_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    first_seen_at: Timestamp,
+    updated_at: Timestamp,
     min_transfer_index: Option<i64>,
     has_from_owned: bool,
     has_owned_normal_sender: bool,
@@ -1427,7 +1427,7 @@ fn build_account_transaction_ledger(
 fn clear_account_closing_balances(
     conn: &mut rusqlite::Connection,
     account_id: DigitalAssetAccountId,
-    observed_at: DateTime<Utc>,
+    observed_at: Timestamp,
 ) -> Result<(), DbError> {
     let transaction = conn.transaction().map_err(|err| {
         DbError::new(format!(
@@ -1441,7 +1441,10 @@ fn clear_account_closing_balances(
                  closing_balance_lo = NULL,
                  updated_at = ?1
              WHERE account_id = ?2",
-            params![observed_at.to_rfc3339(), account_id.to_string()],
+            params![
+                crate::timestamps::rfc3339(observed_at),
+                account_id.to_string()
+            ],
         )
         .map_err(|err| {
             DbError::new(format!(
@@ -1458,7 +1461,7 @@ fn clear_account_closing_balances(
 pub(crate) fn rebuild_account_transaction_ledger(
     user_id: UserId,
     account_id: DigitalAssetAccountId,
-    observed_at: DateTime<Utc>,
+    observed_at: Timestamp,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
         rebuild_account_transaction_ledger_conn_with_basis(conn, account_id, observed_at, None)
@@ -1468,7 +1471,7 @@ pub(crate) fn rebuild_account_transaction_ledger(
 pub(crate) fn rebuild_account_transaction_ledger_with_unknown_bitcoin_basis(
     user_id: UserId,
     account_id: DigitalAssetAccountId,
-    observed_at: DateTime<Utc>,
+    observed_at: Timestamp,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
         rebuild_account_transaction_ledger_conn_with_basis(
@@ -1483,7 +1486,7 @@ pub(crate) fn rebuild_account_transaction_ledger_with_unknown_bitcoin_basis(
 pub(crate) fn rebuild_account_transaction_ledger_conn(
     conn: &mut rusqlite::Connection,
     account_id: DigitalAssetAccountId,
-    observed_at: DateTime<Utc>,
+    observed_at: Timestamp,
 ) -> Result<(), DbError> {
     rebuild_account_transaction_ledger_conn_with_basis(conn, account_id, observed_at, None)
 }
@@ -1491,7 +1494,7 @@ pub(crate) fn rebuild_account_transaction_ledger_conn(
 pub(in crate::db) fn rebuild_account_transaction_ledger_tx(
     tx: &rusqlite::Transaction<'_>,
     account_id: DigitalAssetAccountId,
-    observed_at: DateTime<Utc>,
+    observed_at: Timestamp,
 ) -> Result<(), DbError> {
     let (meta, entries) = build_account_transaction_ledger(tx, account_id, None)?;
     replace_account_transaction_ledger_entries_conn(tx, account_id, &meta, observed_at, entries)
@@ -1500,7 +1503,7 @@ pub(in crate::db) fn rebuild_account_transaction_ledger_tx(
 fn rebuild_account_transaction_ledger_conn_with_basis(
     conn: &mut rusqlite::Connection,
     account_id: DigitalAssetAccountId,
-    observed_at: DateTime<Utc>,
+    observed_at: Timestamp,
     bitcoin_basis_override: Option<NativeBalanceState>,
 ) -> Result<(), DbError> {
     let build = build_account_transaction_ledger(conn, account_id, bitcoin_basis_override);
@@ -1625,7 +1628,7 @@ fn publish_bitcoin_account_completion_tx(
                 "Bitcoin proof address does not belong to completion account",
             ));
         }
-        let updated_at = publication.observed_at.to_rfc3339();
+        let updated_at = crate::timestamps::rfc3339(publication.observed_at);
         match address_proof.scan_start_run_id {
             Some(scan_start_run_id) => {
                 crate::db::transaction_sync::publish_strict_mempool_history_proof_conn(
@@ -1685,7 +1688,7 @@ fn replace_account_transaction_ledger_entries(
     conn: &mut rusqlite::Connection,
     account_id: DigitalAssetAccountId,
     meta: &AccountMeta,
-    observed_at: DateTime<Utc>,
+    observed_at: Timestamp,
     entries: Vec<LedgerBuildEntry>,
 ) -> Result<(), DbError> {
     let sql_tx = conn
@@ -1709,10 +1712,10 @@ fn replace_account_transaction_ledger_entries_conn(
     conn: &rusqlite::Connection,
     account_id: DigitalAssetAccountId,
     meta: &AccountMeta,
-    observed_at: DateTime<Utc>,
+    observed_at: Timestamp,
     entries: Vec<LedgerBuildEntry>,
 ) -> Result<(), DbError> {
-    let now_raw = observed_at.to_rfc3339();
+    let now_raw = crate::timestamps::rfc3339(observed_at);
     let account_id_raw = account_id.to_string();
     conn.execute(
         "DELETE FROM account_transaction_ledger WHERE account_id = ?1",
@@ -1763,8 +1766,8 @@ fn replace_account_transaction_ledger_entries_conn(
                 meta.network.as_str(),
                 row.tx_hash,
                 row.status.as_db_value(),
-                row.occurred_at.to_rfc3339(),
-                row.first_seen_at.to_rfc3339(),
+                crate::timestamps::rfc3339(row.occurred_at),
+                crate::timestamps::rfc3339(row.first_seen_at),
                 row.block_height,
                 row.nonce,
                 row.min_transfer_index,

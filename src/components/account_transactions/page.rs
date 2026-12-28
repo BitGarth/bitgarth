@@ -50,8 +50,8 @@ use crate::wallets::{
     WalletAccountHistoryResponse, WalletAccountId,
 };
 use crate::{AuthState, BannerState, Route};
-use chrono::{DateTime, Datelike, Utc};
 use dioxus::prelude::*;
+use jiff::Timestamp;
 
 const WALLETS_CSS: Asset = asset!("/assets/wallets.css");
 
@@ -73,10 +73,10 @@ pub(crate) fn AccountTransactions(
     let current_route = DateRangeRouteParams::new(start, end);
 
     // Provide sync-now context for the address modal sync status cells
-    let mut account_sync_now: Signal<Option<DateTime<Utc>>> = use_signal(|| None);
+    let mut account_sync_now: Signal<Option<Timestamp>> = use_signal(|| None);
     use_context_provider(|| account_sync_now);
     use_effect(move || {
-        account_sync_now.set(Some(Utc::now()));
+        account_sync_now.set(Some(Timestamp::now()));
     });
 
     let loading = use_signal(|| false);
@@ -236,7 +236,7 @@ pub(crate) fn AccountTransactions(
     let number_format = (settings_state.number_format)();
     let date_format = (settings_state.date_time_format)();
     let timezone = (settings_state.timezone)();
-    let preset_today = local_today_in_timezone(Utc::now(), timezone);
+    let preset_today = local_today_in_timezone(Timestamp::now(), timezone);
     let this_year_preset = current_year_to_date_range(preset_today);
     let current_year = preset_today.year();
     let filter_state_snapshot = filter_state();
@@ -291,7 +291,7 @@ pub(crate) fn AccountTransactions(
         manual_sync_outcome.set(Some(manual_sync_outcome_message(
             &completion,
             history_paused,
-            timezone.into(),
+            timezone,
             date_format,
         )));
         manual_sync_pending_run.set(None);
@@ -338,11 +338,11 @@ pub(crate) fn AccountTransactions(
                             let current_balance_checked_at_display = data
                                 .current_balance_checked_at
                                 .as_deref()
-                                .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+                                .and_then(|value| value.parse::<Timestamp>().ok())
                                 .map(|value| {
                                     format_timestamp(
-                                        &value.with_timezone(&Utc),
-                                        timezone.into(),
+                                        &value,
+                                        timezone,
                                         date_format,
                                     )
                                 });

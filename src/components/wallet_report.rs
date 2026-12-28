@@ -31,7 +31,6 @@ use crate::services::price_overrides::{BoundaryKind, PriceSubject, price_subject
 use crate::settings::SettingsState;
 use crate::wallets::{ReportTimezoneParam, WalletId, WalletReportDateRange};
 use crate::{AuthState, BannerState, Route};
-use chrono::Datelike;
 use dioxus::prelude::*;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
@@ -1021,10 +1020,10 @@ mod tests {
     use crate::backend::BalanceAmountView;
     use crate::report_dates::LocalReportDateRange;
     use crate::wallets::WalletAccountId;
-    use chrono::NaiveDate;
+    use jiff::civil::Date;
 
-    fn date(year: i32, month: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(year, month, day).expect("valid date")
+    fn date(year: i16, month: i8, day: i8) -> Date {
+        Date::new(year, month, day).expect("valid date")
     }
 
     #[test]
@@ -1032,8 +1031,8 @@ mod tests {
         let wallet_id = WalletId::new();
         let selection = DateRangeSelection::Range(
             LocalReportDateRange::new(
-                NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date"),
-                NaiveDate::from_ymd_opt(2026, 3, 31).expect("valid date"),
+                Date::new(2026, 1, 1).expect("valid date"),
+                Date::new(2026, 3, 31).expect("valid date"),
             )
             .expect("valid range"),
         );

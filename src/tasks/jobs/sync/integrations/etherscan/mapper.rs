@@ -4,7 +4,7 @@ use crate::ethereum::{EthAddress, RawEthAddress, TransferKind};
 use crate::integrations::etherscan::{EtherscanInternalTx, EtherscanNormalTx};
 use crate::tasks::jobs::sync::UserTransactionMonitorError;
 use crate::transactions::{ChainTransactionStatus, TrackedAddress, TxHash};
-use chrono::{DateTime, TimeZone, Utc};
+use jiff::Timestamp;
 use std::collections::BTreeMap;
 
 fn parse_non_negative_i64(
@@ -62,9 +62,7 @@ fn parse_etherscan_nonce(raw: &str) -> Result<Option<i64>, UserTransactionMonito
     Ok(Some(normalized))
 }
 
-fn parse_etherscan_block_time(
-    raw: &str,
-) -> Result<Option<DateTime<Utc>>, UserTransactionMonitorError> {
+fn parse_etherscan_block_time(raw: &str) -> Result<Option<Timestamp>, UserTransactionMonitorError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(None);
@@ -72,8 +70,8 @@ fn parse_etherscan_block_time(
     let seconds = trimmed.parse::<i64>().map_err(|err| {
         UserTransactionMonitorError::Parse(format!("timestamp parse error: {err}"))
     })?;
-    Utc.timestamp_opt(seconds, 0)
-        .single()
+    Timestamp::from_second(seconds)
+        .ok()
         .map(Some)
         .ok_or_else(|| {
             UserTransactionMonitorError::Parse(format!("invalid block timestamp: {seconds}"))
@@ -174,10 +172,7 @@ fn max_optional_i64(lhs: Option<i64>, rhs: Option<i64>) -> Option<i64> {
     }
 }
 
-fn latest_optional_time(
-    lhs: Option<DateTime<Utc>>,
-    rhs: Option<DateTime<Utc>>,
-) -> Option<DateTime<Utc>> {
+fn latest_optional_time(lhs: Option<Timestamp>, rhs: Option<Timestamp>) -> Option<Timestamp> {
     match (lhs, rhs) {
         (Some(left), Some(right)) => Some(if left >= right { left } else { right }),
         (Some(left), None) => Some(left),
@@ -201,7 +196,7 @@ struct EtherscanAggregatedTx {
     status: ChainTransactionStatus,
     has_normal: bool,
     block_height: Option<i64>,
-    block_time: Option<DateTime<Utc>>,
+    block_time: Option<Timestamp>,
     fee_amount: Option<UnsignedAmount>,
     nonce: Option<i64>,
     transfers: Vec<(SyncAccountTransferRecord, ChainTransactionStatus)>,

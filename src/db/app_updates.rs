@@ -1,5 +1,5 @@
 use super::error::DbError;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 
 const UPDATE_STATE_ID: &str = "singleton";
@@ -7,17 +7,16 @@ const UPDATE_STATE_ID: &str = "singleton";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AppUpdateState {
     pub(crate) update_check_enabled: bool,
-    pub(crate) last_checked_at: Option<DateTime<Utc>>,
+    pub(crate) last_checked_at: Option<Timestamp>,
     pub(crate) latest_seen: Option<String>,
     pub(crate) release_url: Option<String>,
     pub(crate) published_at: Option<String>,
 }
 
-fn parse_datetime(value: Option<String>) -> Result<Option<DateTime<Utc>>, DbError> {
+fn parse_datetime(value: Option<String>) -> Result<Option<Timestamp>, DbError> {
     value
         .map(|raw| {
-            DateTime::parse_from_rfc3339(&raw)
-                .map(|dt| dt.with_timezone(&Utc))
+            raw.parse::<Timestamp>()
                 .map_err(|err| DbError::new(format!("invalid update timestamp: {err}")))
         })
         .transpose()
@@ -67,7 +66,7 @@ pub(crate) fn save_successful_update_check(
     latest_seen: &str,
     release_url: Option<&str>,
     published_at: Option<&str>,
-    checked_at: DateTime<Utc>,
+    checked_at: Timestamp,
 ) -> Result<(), DbError> {
     super::with_db_mut(|conn| {
         conn.execute(
@@ -82,7 +81,7 @@ pub(crate) fn save_successful_update_check(
                 updated_at = excluded.updated_at",
             params![
                 UPDATE_STATE_ID,
-                checked_at.to_rfc3339(),
+                crate::timestamps::rfc3339(checked_at),
                 latest_seen,
                 release_url,
                 published_at,
@@ -95,7 +94,7 @@ pub(crate) fn save_successful_update_check(
 
 pub(crate) fn set_update_check_enabled(
     enabled: bool,
-    updated_at: DateTime<Utc>,
+    updated_at: Timestamp,
 ) -> Result<(), DbError> {
     super::with_db_mut(|conn| {
         conn.execute(
@@ -104,7 +103,11 @@ pub(crate) fn set_update_check_enabled(
              ON CONFLICT(id) DO UPDATE SET
                 update_check_enabled = excluded.update_check_enabled,
                 updated_at = excluded.updated_at",
-            params![UPDATE_STATE_ID, enabled as i64, updated_at.to_rfc3339()],
+            params![
+                UPDATE_STATE_ID,
+                enabled as i64,
+                crate::timestamps::rfc3339(updated_at)
+            ],
         )
         .map_err(|err| DbError::from_rusqlite_error("set_update_check_enabled", err))?;
         Ok(())
@@ -117,7 +120,7 @@ mod tests {
         AppUpdateState, enable_test_mode, load_update_state, reset_test_db,
         save_successful_update_check, set_update_check_enabled,
     };
-    use chrono::{TimeZone, Utc};
+    use jiff::Timestamp;
 
     fn setup() {
         enable_test_mode();
@@ -136,7 +139,7 @@ mod tests {
     #[test]
     fn save_update_result_round_trips_release_metadata() {
         setup();
-        let checked_at = Utc.with_ymd_and_hms(2026, 6, 7, 12, 0, 0).unwrap();
+        let checked_at = "2026-06-07T12:00:00Z".parse::<Timestamp>().unwrap();
         save_successful_update_check(
             "0.1.5",
             Some("https://hub.docker.com/r/bitgarth/bitgarth/tags?name=0.1.5"),
@@ -159,7 +162,7 @@ mod tests {
     #[test]
     fn disabling_update_checks_persists_without_clearing_cached_release() {
         setup();
-        let checked_at = Utc.with_ymd_and_hms(2026, 6, 7, 12, 0, 0).unwrap();
+        let checked_at = "2026-06-07T12:00:00Z".parse::<Timestamp>().unwrap();
         save_successful_update_check(
             "0.1.5",
             Some("https://example.invalid/release"),
@@ -177,7 +180,7 @@ mod tests {
     #[test]
     fn missing_release_url_round_trips_as_null() {
         setup();
-        let checked_at = Utc.with_ymd_and_hms(2026, 6, 7, 12, 0, 0).unwrap();
+        let checked_at = "2026-06-07T12:00:00Z".parse::<Timestamp>().unwrap();
         save_successful_update_check("0.1.5", None, None, checked_at).unwrap();
         let state = load_update_state().unwrap();
         assert_eq!(state.latest_seen.as_deref(), Some("0.1.5"));

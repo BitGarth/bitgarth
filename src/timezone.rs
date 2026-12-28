@@ -1,30 +1,29 @@
 use crate::models::{DateTimeFormat, UserId, UserTimezone};
 use crate::{AuthState, AuthStatus};
-use chrono::{DateTime, TimeZone, Utc};
-use chrono_tz::Tz;
 use dioxus::logger::tracing;
 use dioxus::prelude::*;
+use jiff::Timestamp;
 
 #[cfg(feature = "web")]
-async fn detect_timezone_web() -> Option<Tz> {
+async fn detect_timezone_web() -> Option<UserTimezone> {
     use dioxus::document::eval;
 
     let mut eval_result = eval(r#"dioxus.send(Intl.DateTimeFormat().resolvedOptions().timeZone)"#);
     match eval_result.recv().await {
-        Ok(serde_json::Value::String(tz_str)) => tz_str.parse::<Tz>().ok(),
+        Ok(serde_json::Value::String(tz_str)) => tz_str.parse::<UserTimezone>().ok(),
         _ => None,
     }
 }
 
 #[cfg(feature = "desktop")]
-fn detect_timezone_desktop() -> Option<Tz> {
+fn detect_timezone_desktop() -> Option<UserTimezone> {
     iana_time_zone::get_timezone()
         .ok()
-        .and_then(|s| s.parse::<Tz>().ok())
+        .and_then(|s| s.parse::<UserTimezone>().ok())
 }
 
 /// The browser/OS zone, `None` until detected (always during SSR) or when detection fails.
-pub(crate) fn use_timezone() -> Signal<Option<Tz>> {
+pub(crate) fn use_timezone() -> Signal<Option<UserTimezone>> {
     let tz = use_signal(|| None);
 
     #[cfg(feature = "web")]
@@ -53,7 +52,7 @@ pub(crate) fn use_timezone() -> Signal<Option<Tz>> {
 /// Saves the detected zone for a signed-in user who never saved one, so every
 /// device and every SSR render agree instead of each following its own browser.
 pub(crate) fn use_persist_detected_timezone(
-    detected: Signal<Option<Tz>>,
+    detected: Signal<Option<UserTimezone>>,
     auth_state: AuthState,
     mut timezone: Signal<UserTimezone>,
 ) {
@@ -72,7 +71,6 @@ pub(crate) fn use_persist_detected_timezone(
             return;
         }
         persisted_for.set(Some(user_id));
-        let detected = UserTimezone::from(detected);
         timezone.set(detected);
         spawn(async move {
             if let Err(err) = crate::backend::save_timezone(detected).await {
@@ -206,23 +204,27 @@ const DEPRECATED_TIMEZONE_ALIASES: &[&str] = &[
 
 /// Zones offered by the timezone picker: every current IANA name, plus the
 /// user's saved zone even when it is a deprecated alias.
-pub(crate) fn timezone_choices(current: Tz) -> impl Iterator<Item = Tz> {
-    chrono_tz::TZ_VARIANTS
-        .iter()
-        .copied()
+pub(crate) fn timezone_choices(current: UserTimezone) -> impl Iterator<Item = UserTimezone> {
+    UserTimezone::available()
         .filter(move |tz| *tz == current || !DEPRECATED_TIMEZONE_ALIASES.contains(&tz.name()))
 }
 
+pub(crate) fn format_timestamp_text(raw: &str, tz: UserTimezone, format: DateTimeFormat) -> String {
+    raw.parse::<Timestamp>()
+        .map(|at| format_timestamp(&at, tz, format))
+        .unwrap_or_else(|_| raw.to_owned())
+}
+
 pub(crate) fn format_timestamp(
-    created_at: &DateTime<Utc>,
-    tz: Tz,
+    created_at: &Timestamp,
+    tz: UserTimezone,
     format: DateTimeFormat,
 ) -> String {
-    let local = tz.from_utc_datetime(&created_at.naive_utc());
+    let local = created_at.to_zoned(tz.zone());
     format!(
         "{} {}",
-        local.format(format.chrono_format()),
-        local.format("%Z")
+        local.strftime(format.strftime_pattern()),
+        local.strftime("%Z")
     )
 }
 
@@ -232,21 +234,34 @@ mod tests {
 
     #[test]
     fn timezone_choices_hide_aliases_but_keep_the_saved_zone() {
-        let names: Vec<_> = timezone_choices(Tz::UTC).map(|tz| tz.name()).collect();
+        let names: Vec<_> = timezone_choices(UserTimezone::UTC)
+            .map(|tz| tz.name())
+            .collect();
         assert!(names.contains(&"UTC"));
         assert!(names.contains(&"Africa/Asmara"));
         assert!(names.contains(&"America/Argentina/Buenos_Aires"));
         assert!(!names.contains(&"Africa/Asmera"));
         assert!(!names.contains(&"America/Buenos_Aires"));
 
-        let saved = Tz::Europe__Kiev;
+        let saved = "Europe/Kiev".parse::<UserTimezone>().unwrap();
         assert!(timezone_choices(saved).any(|tz| tz == saved));
     }
 
     #[test]
+    fn saved_timezones_round_trip_without_renaming_aliases() {
+        for name in ["UTC", "US/Eastern", "Europe/Kiev", "Asia/Kathmandu"] {
+            let json = serde_json::to_string(name).unwrap();
+            let saved: UserTimezone = serde_json::from_str(&json).unwrap();
+            assert_eq!(serde_json::to_string(&saved).unwrap(), json);
+        }
+        assert!("Factory".parse::<UserTimezone>().is_err());
+        assert!("america/new_york".parse::<UserTimezone>().is_err());
+    }
+
+    #[test]
     fn test_format_utc_to_new_york_timezone() {
-        let utc_time = Utc.with_ymd_and_hms(2026, 1, 21, 19, 48, 35).unwrap();
-        let tz: Tz = "America/New_York".parse().unwrap();
+        let utc_time = "2026-01-21T19:48:35Z".parse::<Timestamp>().unwrap();
+        let tz: UserTimezone = "America/New_York".parse().unwrap();
 
         let formatted = format_timestamp(&utc_time, tz, DateTimeFormat::MonthDayYear12);
 
@@ -256,8 +271,8 @@ mod tests {
 
     #[test]
     fn test_format_utc_to_london_timezone() {
-        let utc_time = Utc.with_ymd_and_hms(2026, 7, 15, 12, 30, 0).unwrap();
-        let tz: Tz = "Europe/London".parse().unwrap();
+        let utc_time = "2026-07-15T12:30:00Z".parse::<Timestamp>().unwrap();
+        let tz: UserTimezone = "Europe/London".parse().unwrap();
 
         let formatted = format_timestamp(&utc_time, tz, DateTimeFormat::MonthDayYear12);
 
@@ -267,31 +282,32 @@ mod tests {
 
     #[test]
     fn test_format_utc_stays_utc() {
-        let utc_time = Utc.with_ymd_and_hms(2026, 1, 21, 19, 48, 35).unwrap();
+        let utc_time = "2026-01-21T19:48:35Z".parse::<Timestamp>().unwrap();
 
-        let formatted = format_timestamp(&utc_time, Tz::UTC, DateTimeFormat::MonthDayYear12);
+        let formatted =
+            format_timestamp(&utc_time, UserTimezone::UTC, DateTimeFormat::MonthDayYear12);
 
         assert_eq!(formatted, "Jan 21, 2026 7:48 PM UTC");
     }
 
     #[test]
     fn test_parse_valid_timezone() {
-        let tz: Result<Tz, _> = "Europe/London".parse();
+        let tz: Result<UserTimezone, _> = "Europe/London".parse();
         assert!(tz.is_ok());
 
-        let tz: Result<Tz, _> = "America/New_York".parse();
+        let tz: Result<UserTimezone, _> = "America/New_York".parse();
         assert!(tz.is_ok());
 
-        let tz: Result<Tz, _> = "Asia/Tokyo".parse();
+        let tz: Result<UserTimezone, _> = "Asia/Tokyo".parse();
         assert!(tz.is_ok());
     }
 
     #[test]
     fn test_parse_invalid_timezone_falls_back() {
-        let tz: Tz = "Invalid/Timezone".parse().unwrap_or(Tz::UTC);
-        assert_eq!(tz, Tz::UTC);
+        let tz: UserTimezone = "Invalid/Timezone".parse().unwrap_or(UserTimezone::UTC);
+        assert_eq!(tz, UserTimezone::UTC);
 
-        let tz: Tz = "Not_A_Timezone".parse().unwrap_or(Tz::UTC);
-        assert_eq!(tz, Tz::UTC);
+        let tz: UserTimezone = "Not_A_Timezone".parse().unwrap_or(UserTimezone::UTC);
+        assert_eq!(tz, UserTimezone::UTC);
     }
 }

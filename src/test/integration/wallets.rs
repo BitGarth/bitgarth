@@ -360,7 +360,7 @@ async fn wallets_summary_uses_cached_free_tier_allowances() {
     crate::db::upsert_free_tier_entitlement_cache(
         &crate::payments::free_tier::FreeTierObservation {
             observed_at: crate::payments::free_tier::baked_free_tier_snapshot().captured_at
-                + chrono::TimeDelta::seconds(1),
+                + jiff::SignedDuration::from_secs(1),
             capability_schema_version: crate::payments::types::CAPABILITY_SCHEMA_VERSION_V4,
             capabilities: crate::payments::free_tier::free_tier_capabilities_for_test(22),
         },

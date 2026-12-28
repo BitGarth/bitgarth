@@ -1,6 +1,6 @@
 use crate::backend::{AccountBalanceStateView, BalanceAmountView, WalletBalanceView};
 use crate::models::{CurrencyCode, DateTimeFormat, NumberFormat};
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use std::fmt::{self, Display};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,11 +125,11 @@ pub(crate) fn format_wallet_balance_parts(
     }
 }
 
-pub(crate) fn format_date_for_display(date: NaiveDate, format: DateTimeFormat) -> String {
+pub(crate) fn format_date_for_display(date: Date, format: DateTimeFormat) -> String {
     match format {
-        DateTimeFormat::YearMonthDay24 => date.format("%Y-%m-%d").to_string(),
-        DateTimeFormat::DayMonthYear24 => date.format("%d/%m/%Y").to_string(),
-        DateTimeFormat::MonthDayYear12 => date.format("%b %d, %Y").to_string(),
+        DateTimeFormat::YearMonthDay24 => date.strftime("%Y-%m-%d").to_string(),
+        DateTimeFormat::DayMonthYear24 => date.strftime("%d/%m/%Y").to_string(),
+        DateTimeFormat::MonthDayYear12 => date.strftime("%b %d, %Y").to_string(),
     }
 }
 
@@ -598,21 +598,21 @@ mod tests {
 
     #[test]
     fn format_date_for_display_matches_year_month_day_preference() {
-        let date = NaiveDate::from_ymd_opt(2026, 3, 22).expect("valid date");
+        let date = Date::new(2026, 3, 22).expect("valid date");
         let formatted = format_date_for_display(date, DateTimeFormat::YearMonthDay24);
         assert_eq!(formatted, "2026-03-22");
     }
 
     #[test]
     fn format_date_for_display_matches_day_month_year_preference() {
-        let date = NaiveDate::from_ymd_opt(2026, 3, 22).expect("valid date");
+        let date = Date::new(2026, 3, 22).expect("valid date");
         let formatted = format_date_for_display(date, DateTimeFormat::DayMonthYear24);
         assert_eq!(formatted, "22/03/2026");
     }
 
     #[test]
     fn format_date_for_display_matches_month_day_year_preference() {
-        let date = NaiveDate::from_ymd_opt(2026, 3, 22).expect("valid date");
+        let date = Date::new(2026, 3, 22).expect("valid date");
         let formatted = format_date_for_display(date, DateTimeFormat::MonthDayYear12);
         assert_eq!(formatted, "Mar 22, 2026");
     }

@@ -233,7 +233,7 @@ pub(crate) async fn begin_capability_shutdown_async(
 pub(crate) fn shutdown_expired_client_capability(
     user_id: UserId,
     capability_id: CapabilityId,
-    now: chrono::DateTime<chrono::Utc>,
+    now: jiff::Timestamp,
 ) -> Result<bool, ClientCapabilityShutdownError> {
     let shutdown = begin_capability_shutdown(user_id, capability_id)
         .map_err(ClientCapabilityShutdownError::Lifecycle)?;

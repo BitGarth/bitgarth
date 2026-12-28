@@ -753,7 +753,7 @@ async fn wallet_balances_supports_an_unencrypted_dev_pairing_until_revoked() {
             wrap_nonce: None,
             permission: crate::client_capabilities::ClientPermission::BalancesRead,
             permission_cap: None,
-            created_at: chrono::Utc::now(),
+            created_at: jiff::Timestamp::now(),
             expires_at: None,
             last_used_at: None,
             revoked_at: None,
@@ -776,7 +776,8 @@ async fn wallet_balances_supports_an_unencrypted_dev_pairing_until_revoked() {
     assert_eq!((active.wrapped_dek, active.wrap_nonce), (None, None));
 
     assert_eq!(
-        crate::db::revoke_client_capability(user_id, capability_id, chrono::Utc::now()).unwrap(),
+        crate::db::revoke_client_capability(user_id, capability_id, jiff::Timestamp::now())
+            .unwrap(),
         crate::db::RevokeClientCapabilityResult::Revoked
     );
     let response = server
@@ -813,7 +814,7 @@ async fn authorized_activity_is_recorded_before_projection_failure() {
     })
     .unwrap();
     crate::db::with_user_db_mut(user_id, |connection| {
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = crate::timestamps::rfc3339(jiff::Timestamp::now());
         connection
             .execute(
                 "INSERT INTO manual_asset_accounts
@@ -912,7 +913,9 @@ async fn wallet_balances_rejects_invalid_revoked_and_expired_keys() {
             .execute(
                 "UPDATE client_capabilities SET expires_at = ?1 WHERE capability_id = ?2",
                 rusqlite::params![
-                    (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339(),
+                    crate::timestamps::rfc3339(
+                        jiff::Timestamp::now() - jiff::SignedDuration::from_mins(1)
+                    ),
                     expired_id.to_string()
                 ],
             )

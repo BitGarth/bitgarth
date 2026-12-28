@@ -19,7 +19,7 @@ pub(in crate::db) use address_loading::load_canonical_account_transaction_count_
 pub(crate) use address_loading::{
     account_has_incomplete_mempool_history_with_conn, address_has_pending_txs,
     get_non_hd_sync_addresses, get_sync_addresses_for_account, load_account_ids_with_pending_txs,
-    load_account_labels, load_account_mempool_expected_tx_count, load_account_reported_tx_counts,
+    load_account_mempool_expected_tx_count, load_account_reported_tx_counts,
     load_address_ids_with_activity, load_address_ids_with_pending_txs,
     load_api_confirmed_balances_for_account_conn, load_canonical_account_transaction_count_bounded,
     load_canonical_confirmed_account_transaction_count, load_confirmed_tx_hashes_for_address,
@@ -114,15 +114,13 @@ mod tests {
         AddressScheme, BtcAddress, DigitalAssetAccountId, DigitalAssetAddressId, Label, Network,
         RawBtcAddress, SyncedAssetId, WALLET_LABEL_MAX_LENGTH,
     };
-    use chrono::{DateTime, Duration, TimeZone, Utc};
+    use jiff::{SignedDuration as Duration, Timestamp};
     use rusqlite::{OptionalExtension, params};
     use std::collections::HashSet;
     use ulid::Ulid;
 
-    fn test_now() -> DateTime<Utc> {
-        Utc.timestamp_opt(1_700_000_000, 0)
-            .single()
-            .expect("valid timestamp")
+    fn test_now() -> Timestamp {
+        Timestamp::from_second(1_700_000_000).expect("valid timestamp")
     }
 
     fn parse_eth_address(value: &str) -> EthAddress {
@@ -449,7 +447,11 @@ mod tests {
                 "INSERT INTO chain_transactions
                  (id, asset_id, network, tx_hash, status, block_height, created_at, updated_at)
              VALUES (?1, 'ethereum', 'mainnet', ?2, 'confirmed', 10, ?3, ?3)",
-                params![chain_transaction_id, tx_hash.as_str(), now.to_rfc3339()],
+                params![
+                    chain_transaction_id,
+                    tx_hash.as_str(),
+                    crate::timestamps::rfc3339(now)
+                ],
             )
             .map_err(|err| DbError::new(format!("Failed to seed chain transaction: {err}")))?;
             conn.execute(
@@ -468,7 +470,7 @@ mod tests {
                     tx_hash.as_str(),
                     address_a.checksummed(),
                     account_a.address_id.to_string(),
-                    now.to_rfc3339(),
+                    crate::timestamps::rfc3339(now),
                     ulid::Ulid::new().to_string(),
                     address_b.checksummed(),
                     account_b.address_id.to_string(),
@@ -540,7 +542,7 @@ mod tests {
         user_id: UserId,
         account_id: DigitalAssetAccountId,
         address: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> DigitalAssetAddressId {
         let address_id = DigitalAssetAddressId::new();
         with_user_db_mut(user_id, |conn| {
@@ -560,8 +562,8 @@ mod tests {
                     address.to_ascii_lowercase(),
                     AddressScheme::Standard.as_str(),
                     "imported",
-                    now.to_rfc3339(),
-                    now.to_rfc3339(),
+                    crate::timestamps::rfc3339(now),
+                    crate::timestamps::rfc3339(now),
                 ],
             )
             .map_err(|err| DbError::new(format!("Failed to insert test address: {err}")))?;
@@ -634,7 +636,7 @@ mod tests {
             fixture.address_id,
             first_run,
             now,
-            now + Duration::seconds(1),
+            now + Duration::from_secs(1),
             &SyncErrorMessage::sanitize("address parse failure"),
             true,
         )
@@ -645,8 +647,8 @@ mod tests {
             user_id,
             fixture.address_id,
             rate_limit_run,
-            now + Duration::seconds(2),
-            now + Duration::seconds(3),
+            now + Duration::from_secs(2),
+            now + Duration::from_secs(3),
             &SyncErrorMessage::sanitize("rate limited"),
             false,
         )
@@ -657,8 +659,8 @@ mod tests {
             user_id,
             fixture.address_id,
             second_run,
-            now + Duration::seconds(4),
-            now + Duration::seconds(5),
+            now + Duration::from_secs(4),
+            now + Duration::from_secs(5),
             &SyncErrorMessage::sanitize("provider parse failure"),
             true,
         )
@@ -673,8 +675,8 @@ mod tests {
             &AddressSyncSuccess {
                 address_id: fixture.address_id,
                 run_id: TransactionSyncRunId::new(),
-                started_at: now + Duration::seconds(6),
-                completed_at: now + Duration::seconds(7),
+                started_at: now + Duration::from_secs(6),
+                completed_at: now + Duration::from_secs(7),
                 last_tip_height: ChainTipHeight::try_new(1).expect("tip should parse"),
                 new_tx_count: TransactionCount::zero(),
                 updated_tx_count: TransactionCount::zero(),
@@ -694,7 +696,7 @@ mod tests {
         let user_id = UserId::new();
         initialize_user_db_for_test(user_id).expect("user db should initialize");
         let now = test_now();
-        let now_raw = now.to_rfc3339();
+        let now_raw = crate::timestamps::rfc3339(now);
         let address = parse_eth_address("0x52908400098527886E0F7030069857D2E4169EE7");
         let fixture = create_eth_wallet_account_fixture(user_id, &address, "Canonical Count", now);
 
@@ -878,7 +880,7 @@ mod tests {
         let user_id = UserId::new();
         initialize_user_db_for_test(user_id).expect("user db should initialize");
         let now = test_now();
-        let now_raw = now.to_rfc3339();
+        let now_raw = crate::timestamps::rfc3339(now);
         let address = parse_btc_address("1BoatSLRHtKNngkdXEeobR76b53LETtpyT");
         let label = parse_wallet_label("Invalidated proof");
         let fixture =
@@ -1001,7 +1003,7 @@ mod tests {
             user_id,
             fixture.account_id,
             SyncIntegrationId::Mempool,
-            now + Duration::seconds(1),
+            now + Duration::from_secs(1),
         )
         .expect("recovery start should persist");
         assert!(recovery.was_interrupted);
@@ -1132,7 +1134,7 @@ mod tests {
             add_bitcoin_address(user_id, &address, Network::Mainnet, None, Some(&label), now)
                 .expect("bitcoin fixture should insert");
         let run_id = TransactionSyncRunId::new();
-        let completed_at = now + Duration::seconds(1);
+        let completed_at = now + Duration::from_secs(1);
         let cursor = MempoolCursorTxid::parse(
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         )
@@ -1258,7 +1260,7 @@ mod tests {
                 params![
                     Ulid::new().to_string(),
                     first.account_id.to_string(),
-                    now.to_rfc3339(),
+                    crate::timestamps::rfc3339(now),
                 ],
             )
             .map_err(|err| DbError::new(format!("test account sync state insert failed: {err}")))?;
@@ -1491,7 +1493,7 @@ mod tests {
         let add_result =
             create_eth_wallet_account_fixture(user_id, &first_address, "ETH Backfill", now);
         let run_id = TransactionSyncRunId::new();
-        let completed_at = now + Duration::seconds(1);
+        let completed_at = now + Duration::from_secs(1);
         let end_block = EthereumBlockNumber::try_new(456_789).expect("block should be valid");
 
         mark_address_sync_started(user_id, add_result.address_id, run_id, now)
@@ -1584,7 +1586,7 @@ mod tests {
                 .expect("bitcoin fixture should insert");
         let run_id = TransactionSyncRunId::new();
         let started_at = now;
-        let completed_at = now + Duration::seconds(15);
+        let completed_at = now + Duration::from_secs(15);
         let cursor = MempoolCursorTxid::parse(
             "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
         )
@@ -1661,12 +1663,12 @@ mod tests {
             now,
         );
 
-        let older_started = now + Duration::seconds(10);
-        let older_completed = now + Duration::seconds(20);
-        let newer_started = now + Duration::seconds(30);
-        let newer_completed = now + Duration::seconds(40);
-        let success_started = now + Duration::seconds(50);
-        let success_completed = now + Duration::seconds(60);
+        let older_started = now + Duration::from_secs(10);
+        let older_completed = now + Duration::from_secs(20);
+        let newer_started = now + Duration::from_secs(30);
+        let newer_completed = now + Duration::from_secs(40);
+        let success_started = now + Duration::from_secs(50);
+        let success_completed = now + Duration::from_secs(60);
 
         let older_run = TransactionSyncRunId::new();
         mark_address_sync_started(user_id, older_failure_address, older_run, older_started)
@@ -1769,10 +1771,10 @@ mod tests {
             now,
         );
 
-        let failure_started = now + Duration::seconds(10);
-        let failure_completed = now + Duration::seconds(20);
-        let success_started = now + Duration::seconds(30);
-        let success_completed = now + Duration::seconds(40);
+        let failure_started = now + Duration::from_secs(10);
+        let failure_completed = now + Duration::from_secs(20);
+        let success_started = now + Duration::from_secs(30);
+        let success_completed = now + Duration::from_secs(40);
 
         let failure_run = TransactionSyncRunId::new();
         mark_account_integration_sync_started(
@@ -1872,8 +1874,8 @@ mod tests {
             "0x27b1fdb04752bbc536007a920d24acb045561c26",
             now,
         );
-        let started_at = now + Duration::seconds(10);
-        let completed_at = now + Duration::seconds(20);
+        let started_at = now + Duration::from_secs(10);
+        let completed_at = now + Duration::from_secs(20);
         let run_id = TransactionSyncRunId::new();
 
         mark_account_integration_sync_started(
@@ -2179,7 +2181,9 @@ mod tests {
             |record| record.block_height = None,
             |record| record.block_height = Some(101),
             |record| record.block_hash = Some("replacement-block".to_string()),
-            |record| record.block_time = record.block_time.map(|time| time + Duration::seconds(1)),
+            |record| {
+                record.block_time = record.block_time.map(|time| time + Duration::from_secs(1))
+            },
             |record| record.fee_amount = Some(11),
             |record| record.inputs[0].value_amount = Some(101),
             |record| record.outputs[0].value_amount = 89,
@@ -2204,7 +2208,7 @@ mod tests {
                 SyncedAssetId::Bitcoin,
                 Network::Mainnet,
                 &[changed],
-                now + Duration::seconds(1),
+                now + Duration::from_secs(1),
             )
             .expect("contradiction should reconcile");
 
@@ -2285,7 +2289,7 @@ mod tests {
             SyncedAssetId::Bitcoin,
             Network::Mainnet,
             &[contradicted, invalid],
-            now + Duration::seconds(1),
+            now + Duration::from_secs(1),
         )
         .expect_err("second record should fail after the contradiction commits");
 
@@ -2358,7 +2362,7 @@ mod tests {
             SyncedAssetId::Bitcoin,
             Network::Mainnet,
             &[advanced],
-            now + Duration::seconds(1),
+            now + Duration::from_secs(1),
         )
         .expect("confirmation should reconcile");
         assert_eq!(advancement.coverage_invalidation, Default::default());
@@ -2382,7 +2386,7 @@ mod tests {
             SyncedAssetId::Bitcoin,
             Network::Mainnet,
             &[first_changed, second_changed],
-            now + Duration::seconds(1),
+            now + Duration::from_secs(1),
         )
         .expect("contradictions should reconcile");
 
@@ -2399,7 +2403,7 @@ mod tests {
     /// Helper: create a Bitcoin address and return the IDs + tracked address.
     fn setup_btc_address_fixture(
         user_id: UserId,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> (DigitalAssetAccountId, TrackedAddress) {
         let wallet_label = parse_wallet_label("UTXO Linkage Wallet");
         let btc_address = parse_btc_address("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
@@ -2450,7 +2454,7 @@ mod tests {
             status: ChainTransactionStatus::Confirmed,
             block_height: Some(200),
             block_hash: Some("block200".to_string()),
-            block_time: Some(now + Duration::seconds(100)),
+            block_time: Some(now + Duration::from_secs(100)),
             fee_amount: Some(500),
             inputs: vec![SyncTransactionInputRecord {
                 input_index: 0,
@@ -2531,7 +2535,7 @@ mod tests {
             status: ChainTransactionStatus::Confirmed,
             block_height: Some(200),
             block_hash: Some("block200".to_string()),
-            block_time: Some(now + Duration::seconds(100)),
+            block_time: Some(now + Duration::from_secs(100)),
             fee_amount: Some(500),
             inputs: vec![SyncTransactionInputRecord {
                 input_index: 0,
@@ -2592,7 +2596,7 @@ mod tests {
             status: ChainTransactionStatus::Confirmed,
             block_height: Some(200),
             block_hash: Some("block200".to_string()),
-            block_time: Some(now + Duration::seconds(100)),
+            block_time: Some(now + Duration::from_secs(100)),
             fee_amount: Some(500),
             inputs: vec![SyncTransactionInputRecord {
                 input_index: 0,
@@ -2668,7 +2672,7 @@ mod tests {
         // Mark a successful sync with an API confirmed balance.
         let run_id = TransactionSyncRunId::new();
         let started = now;
-        let completed = now + Duration::seconds(30);
+        let completed = now + Duration::from_secs(30);
         let balance = ApiConfirmedBalance::from_smallest_unit_i64(1_500_000)
             .expect("test balance should be valid");
 
@@ -2727,7 +2731,7 @@ mod tests {
                 address_id: add_result.address_id,
                 run_id: run1,
                 started_at: now,
-                completed_at: now + Duration::seconds(10),
+                completed_at: now + Duration::from_secs(10),
                 last_tip_height: ChainTipHeight::try_new(100).expect("tip"),
                 new_tx_count: TransactionCount::from_u32(3),
                 updated_tx_count: TransactionCount::zero(),
@@ -2742,7 +2746,7 @@ mod tests {
             user_id,
             add_result.address_id,
             run2,
-            now + Duration::seconds(60),
+            now + Duration::from_secs(60),
         )
         .expect("mark start 2 should succeed");
         mark_address_sync_completed_success(
@@ -2750,8 +2754,8 @@ mod tests {
             &AddressSyncSuccess {
                 address_id: add_result.address_id,
                 run_id: run2,
-                started_at: now + Duration::seconds(60),
-                completed_at: now + Duration::seconds(70),
+                started_at: now + Duration::from_secs(60),
+                completed_at: now + Duration::from_secs(70),
                 last_tip_height: ChainTipHeight::try_new(101).expect("tip"),
                 new_tx_count: TransactionCount::zero(),
                 updated_tx_count: TransactionCount::zero(),
@@ -2771,7 +2775,7 @@ mod tests {
             crate::db::transactions::complete_api_confirmed_balance_with_as_of(&balances)
                 .expect("balance should resolve")
                 .expect("balance should remain available");
-        assert_eq!(as_of, now + Duration::seconds(10));
+        assert_eq!(as_of, now + Duration::from_secs(10));
     }
 
     #[test]
@@ -2857,7 +2861,7 @@ mod tests {
                 address_id: add_result.address_id,
                 run_id,
                 started_at: now,
-                completed_at: now + Duration::seconds(5),
+                completed_at: now + Duration::from_secs(5),
                 last_tip_height: ChainTipHeight::try_new(1_000).expect("tip should be valid"),
                 new_tx_count: TransactionCount::zero(),
                 updated_tx_count: TransactionCount::zero(),
@@ -2879,7 +2883,7 @@ mod tests {
         address_id: DigitalAssetAddressId,
         start_run_id: SyncRunId,
         source_connection_id: SourceConnectionId,
-        now: DateTime<Utc>,
+        now: Timestamp,
     }
 
     impl StrictMempoolHistoryFixture {
@@ -3002,7 +3006,11 @@ mod tests {
                          (id, asset_id, network, tx_hash, status, block_height,
                           created_at, updated_at)
                          VALUES (?1, 'bitcoin', 'mainnet', ?2, 'confirmed', 1, ?3, ?3)",
-                        params![chain_transaction_id, txid.as_str(), self.now.to_rfc3339()],
+                        params![
+                            chain_transaction_id,
+                            txid.as_str(),
+                            crate::timestamps::rfc3339(self.now)
+                        ],
                     )
                     .map_err(|err| DbError::new(format!("Failed to seed canonical tx: {err}")))?;
                     conn.execute(
@@ -3014,7 +3022,7 @@ mod tests {
                             Ulid::new().to_string(),
                             chain_transaction_id,
                             self.address_id.to_string(),
-                            self.now.to_rfc3339(),
+                            crate::timestamps::rfc3339(self.now),
                         ],
                     )
                     .map_err(|err| {
@@ -3341,7 +3349,7 @@ mod tests {
                 asset_id: SyncedAssetId::Bitcoin,
                 network: Network::Mainnet,
                 trigger_kind: SyncRunTriggerKind::Manual,
-                started_at: fixture.now + Duration::seconds(1),
+                started_at: fixture.now + Duration::from_secs(1),
                 summary_json: None,
             },
         )

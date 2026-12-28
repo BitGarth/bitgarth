@@ -1,5 +1,5 @@
-use chrono::NaiveDate;
 use dioxus::prelude::*;
+use jiff::civil::Date;
 
 use crate::Route;
 use crate::backend::{
@@ -21,7 +21,7 @@ pub(crate) struct PricesSectionProps {
     pub(crate) can_edit_prices: bool,
     pub(crate) on_prices_changed: EventHandler<()>,
     /// Report range, carried into each asset's link to the Prices page.
-    pub(crate) report_range: (NaiveDate, NaiveDate),
+    pub(crate) report_range: (Date, Date),
 }
 
 fn subject_display_label(subject: &PriceSubject, labels: &[(PriceSubject, String)]) -> String {
@@ -34,7 +34,7 @@ fn subject_display_label(subject: &PriceSubject, labels: &[(PriceSubject, String
     }
 }
 
-fn prices_route(subject: &PriceSubject, (from, to): (NaiveDate, NaiveDate)) -> Route {
+fn prices_route(subject: &PriceSubject, (from, to): (Date, Date)) -> Route {
     let PriceSubject::CatalogAsset(key) = subject;
     Route::Prices {
         asset: Some(key.as_str().to_string()),
@@ -229,7 +229,7 @@ struct PricesTableProps {
     resolved_views: Vec<ResolvedPriceView>,
     can_edit_prices: bool,
     on_prices_changed: EventHandler<()>,
-    report_range: (NaiveDate, NaiveDate),
+    report_range: (Date, Date),
     editing: Signal<Option<(PriceSubject, BoundaryKind)>>,
     draft_price: Signal<String>,
     draft_note: Signal<String>,
@@ -287,7 +287,7 @@ struct PricesRowProps {
     view: Option<ResolvedPriceView>,
     can_edit_prices: bool,
     on_prices_changed: EventHandler<()>,
-    report_range: (NaiveDate, NaiveDate),
+    report_range: (Date, Date),
     editing: Signal<Option<(PriceSubject, BoundaryKind)>>,
     draft_price: Signal<String>,
     draft_note: Signal<String>,
@@ -300,7 +300,8 @@ fn PricesRow(props: PricesRowProps) -> Element {
     let action_mode = price_action_mode(props.can_edit_prices, props.view.as_ref());
     let can_edit_prices = props.can_edit_prices;
     let is_editing = can_edit_prices && props.editing.read().as_ref() == Some(&key);
-    let number_format = (use_context::<crate::settings::SettingsState>().number_format)();
+    let settings = use_context::<crate::settings::SettingsState>();
+    let number_format = (settings.number_format)();
     let current_price = props.view.as_ref().and_then(|v| v.price.clone());
     let current_price_display = current_price.as_ref().map(|price| {
         price.parse::<rust_decimal::Decimal>().map_or_else(
@@ -316,12 +317,12 @@ fn PricesRow(props: PricesRowProps) -> Element {
         BoundaryKind::Opening => "Opening",
         BoundaryKind::Closing => "Closing",
     };
-    let date_display = props
-        .local_time
-        .split('T')
-        .next()
-        .unwrap_or(&props.local_time)
-        .to_string();
+    let date = match props.boundary {
+        BoundaryKind::Opening => props.report_range.0,
+        BoundaryKind::Closing => props.report_range.1,
+    };
+    let date_display =
+        super::formatting::format_date_for_display(date, (settings.date_time_format)());
     let asset_label = subject_display_label(&props.subject, &props.subject_labels);
     let upgrade_aria_label = price_upgrade_aria_label(&asset_label, boundary_label);
     let currency_code = props.user_currency.code().to_string();
@@ -598,7 +599,7 @@ mod tests {
             price: Some("50000".to_string()),
             source: Some(PriceSourceView::UserOverride {
                 source_note: Some("snapshot".to_string()),
-                updated_at: chrono::Utc::now(),
+                updated_at: jiff::Timestamp::now(),
             }),
         };
         let provider = ResolvedPriceView {
@@ -641,7 +642,7 @@ mod tests {
             price: Some("50000".to_string()),
             source: Some(PriceSourceView::UserOverride {
                 source_note: Some("snapshot".to_string()),
-                updated_at: chrono::Utc::now(),
+                updated_at: jiff::Timestamp::now(),
             }),
         };
         let provider = ResolvedPriceView {
@@ -668,7 +669,7 @@ mod tests {
             price: Some("50000".to_string()),
             source: Some(PriceSourceView::UserOverride {
                 source_note: None,
-                updated_at: chrono::Utc::now(),
+                updated_at: jiff::Timestamp::now(),
             }),
         };
         let provider = ResolvedPriceView {
@@ -693,7 +694,7 @@ mod tests {
             price: Some("50000".to_string()),
             source: Some(PriceSourceView::UserOverride {
                 source_note: None,
-                updated_at: chrono::Utc::now(),
+                updated_at: jiff::Timestamp::now(),
             }),
         };
 

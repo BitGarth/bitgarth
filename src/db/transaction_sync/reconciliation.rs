@@ -13,7 +13,7 @@ use crate::amounts::UnsignedAmount;
 use crate::models::UserId;
 use crate::transactions::{ChainTransactionStatus, TrackedAddress, TransactionCount, TxHash};
 use crate::wallets::{DigitalAssetAddressId, Network, SyncedAssetId};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 use ulid::Ulid;
@@ -310,7 +310,7 @@ fn upsert_chain_transaction(
     record: &SyncTransactionRecord,
     now_raw: &str,
 ) -> Result<(), DbError> {
-    let block_time = record.block_time.map(|value| value.to_rfc3339());
+    let block_time = record.block_time.map(crate::timestamps::rfc3339);
     tx.execute(
         "INSERT INTO chain_transactions
          (id, asset_id, network, tx_hash, status, block_height, block_hash, block_time, fee_amount_lo, fee_amount_hi, nonce, created_at, updated_at)
@@ -371,7 +371,7 @@ fn upsert_account_chain_transaction(
     record: &SyncAccountTransactionRecord,
     now_raw: &str,
 ) -> Result<(), DbError> {
-    let block_time = record.block_time.map(|value| value.to_rfc3339());
+    let block_time = record.block_time.map(crate::timestamps::rfc3339);
     let (fee_amount_hi, fee_amount_lo) = match record.fee_amount {
         Some(value) => {
             let parts = split_unsigned_amount(value, "fee_amount")?;
@@ -1043,9 +1043,9 @@ pub(in crate::db) fn reconcile_account_transaction_tx(
     // An exclusion can affect an account outside the current manual sync target.
     // Publish its remaining history atomically with the transfer removal.
     if !accounts_to_rebuild.is_empty() {
-        let observed_at = DateTime::parse_from_rfc3339(now_raw)
-            .map_err(|err| DbError::new(format!("Invalid reconciliation timestamp: {err}")))?
-            .with_timezone(&Utc);
+        let observed_at = now_raw
+            .parse::<Timestamp>()
+            .map_err(|err| DbError::new(format!("Invalid reconciliation timestamp: {err}")))?;
         for account_id in accounts_to_rebuild {
             crate::db::account_transactions::rebuild_account_transaction_ledger_tx(
                 sql_tx,
@@ -1055,7 +1055,7 @@ pub(in crate::db) fn reconcile_account_transaction_tx(
         }
     }
 
-    let block_time = record.block_time.map(|value| value.to_rfc3339());
+    let block_time = record.block_time.map(crate::timestamps::rfc3339);
     let (fee_amount_hi, fee_amount_lo) = match record.fee_amount {
         Some(value) => {
             let parts = split_unsigned_amount(value, "fee_amount")?;
@@ -1105,9 +1105,9 @@ pub(crate) fn reconcile_address_transactions_preserving_invalidation(
     asset_id: SyncedAssetId,
     network: Network,
     records: &[SyncTransactionRecord],
-    observed_at: DateTime<Utc>,
+    observed_at: Timestamp,
 ) -> Result<TransactionSyncReconcileSummary, TransactionSyncReconcileFailure> {
-    let now_raw = observed_at.to_rfc3339();
+    let now_raw = crate::timestamps::rfc3339(observed_at);
     let mut total = TransactionSyncReconcileSummary::default();
 
     for batch in records.chunks(RECONCILE_LOCK_BATCH_SIZE) {
@@ -1174,7 +1174,7 @@ pub(crate) fn reconcile_address_transactions(
     asset_id: SyncedAssetId,
     network: Network,
     records: &[SyncTransactionRecord],
-    observed_at: DateTime<Utc>,
+    observed_at: Timestamp,
 ) -> Result<TransactionSyncReconcileSummary, DbError> {
     reconcile_address_transactions_preserving_invalidation(
         user_id,
@@ -1191,7 +1191,7 @@ pub(crate) fn reconcile_account_transactions(
     asset_id: SyncedAssetId,
     network: Network,
     records: &[SyncAccountTransactionRecord],
-    observed_at: DateTime<Utc>,
+    observed_at: Timestamp,
 ) -> Result<TransactionSyncReconcileSummary, DbError> {
     let mut inserted = 0_u32;
     let mut updated = 0_u32;
@@ -1216,9 +1216,9 @@ pub(crate) fn reconcile_account_transactions_conn(
     asset_id: SyncedAssetId,
     network: Network,
     records: &[SyncAccountTransactionRecord],
-    observed_at: DateTime<Utc>,
+    observed_at: Timestamp,
 ) -> Result<TransactionSyncReconcileSummary, DbError> {
-    let now_raw = observed_at.to_rfc3339();
+    let now_raw = crate::timestamps::rfc3339(observed_at);
     let mut inserted = 0_u32;
     let mut updated = 0_u32;
     for record in records {

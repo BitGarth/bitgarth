@@ -16,8 +16,8 @@ use crate::tasks::TriggerSource;
 use crate::transactions::{ChainTipHeight, TransactionCount};
 use crate::wallets::DigitalAssetAddressId;
 use crate::wallets::SyncedAssetId;
-use chrono::{DateTime, Utc};
 use dioxus::logger::tracing;
+use jiff::Timestamp;
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -73,7 +73,7 @@ pub(super) fn cooldown_for_last_result(
 
 fn is_on_cooldown(
     address: &SyncAddress,
-    now: DateTime<Utc>,
+    now: Timestamp,
     source: TriggerSource,
     transaction_page_permitted: bool,
 ) -> bool {
@@ -99,11 +99,11 @@ fn is_on_cooldown(
     {
         return false;
     }
-    let elapsed = now.signed_duration_since(last_completed_at);
-    if elapsed.num_seconds() < 0 {
+    let elapsed = now.duration_since(last_completed_at);
+    if elapsed.as_secs() < 0 {
         return true;
     }
-    match elapsed.to_std() {
+    match std::time::Duration::try_from(elapsed) {
         Ok(elapsed_std) => elapsed_std < required_cooldown,
         Err(_) => false,
     }
@@ -479,15 +479,23 @@ pub(super) fn sync_single_address_with_controls(
         Err(UserTransactionMonitorError::RateLimited {
             integration,
             message,
+            http_status,
             retry_after,
         }) => {
             let limited_at = run.clock.instant_now();
-            record_rate_limit(run.user_id, &integration, limited_at, retry_after);
+            record_rate_limit(
+                run.user_id,
+                &integration,
+                limited_at,
+                http_status,
+                retry_after,
+            );
             accumulator.add_rate_limited(&integration);
             accumulator.add_skipped(SyncSkipReason::RateLimited);
             let err = UserTransactionMonitorError::RateLimited {
                 integration,
                 message,
+                http_status,
                 retry_after,
             };
             let completed_at = run.clock.utc_now();
@@ -497,7 +505,7 @@ pub(super) fn sync_single_address_with_controls(
             Ok((false, true))
         }
         Err(err) => {
-            tracing::error!(target: "wallet_sync", run_id = %run.run_id, failure_kind = err.log_category(), "transactions sync: work item failed");
+            tracing::debug!(run_id = %run.run_id, user_id = %run.user_id, address_id = %address.address_id, provider = integration_label_for_provider(provider), failure_kind = err.log_category(), "transactions sync: work item failed");
             accumulator.add_failed(
                 &err,
                 matches!(
@@ -633,7 +641,7 @@ mod pure_tests {
 
     #[test]
     fn bitcoin_history_full_resync_failure_uses_normal_failure_backoff() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut address = SyncAddress {
             address_id: DigitalAssetAddressId::new(),
             address: TrackedAddress::parse("bc1qrepairfailurebackoff").expect("valid"),
@@ -658,7 +666,9 @@ mod pure_tests {
         };
         address.last_result = Some(TransactionSyncResult::Failure);
         address.last_completed_at = Some(
-            now - chrono::Duration::seconds(FAILED_ADDRESS_SYNC_COOLDOWN.as_secs() as i64 - 1),
+            now - jiff::SignedDuration::from_secs(
+                FAILED_ADDRESS_SYNC_COOLDOWN.as_secs() as i64 - 1,
+            ),
         );
 
         assert!(is_on_cooldown(&address, now, TriggerSource::Schedule, true));
@@ -666,7 +676,7 @@ mod pure_tests {
 
     #[test]
     fn discovered_bitcoin_history_skips_success_cooldown_only_while_a_page_is_permitted() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut address = SyncAddress {
             address_id: DigitalAssetAddressId::new(),
             address: TrackedAddress::parse("bc1qdiscoveredcooldown").expect("valid"),
@@ -676,7 +686,7 @@ mod pure_tests {
             derivation_change: Some(0),
             derivation_index: Some(0),
             address_scheme: None,
-            last_completed_at: Some(now - chrono::Duration::seconds(60)),
+            last_completed_at: Some(now - jiff::SignedDuration::from_secs(60)),
             last_result: Some(TransactionSyncResult::Success),
             last_tip_height: None,
             etherscan_transaction_tip_height: None,
@@ -838,7 +848,7 @@ mod tests {
                 None,
                 None,
             );
-            address.last_completed_at = Some(now - chrono::Duration::seconds(10));
+            address.last_completed_at = Some(now - jiff::SignedDuration::from_secs(10));
             address.last_result = Some(TransactionSyncResult::Success);
             address.last_tip_height =
                 Some(ChainTipHeight::try_new(19_500_000).expect("valid tip height"));
@@ -898,7 +908,7 @@ mod tests {
                 None,
                 None,
             );
-            address.last_completed_at = Some(now - chrono::Duration::seconds(10));
+            address.last_completed_at = Some(now - jiff::SignedDuration::from_secs(10));
             address.last_result = Some(TransactionSyncResult::Success);
             address.last_tip_height =
                 Some(ChainTipHeight::try_new(19_500_000).expect("valid tip height"));
@@ -1139,7 +1149,7 @@ mod tests {
                 run.user_id,
                 address.address_id,
                 run.run_id,
-                now - chrono::Duration::seconds(1),
+                now - jiff::SignedDuration::from_secs(1),
             )
             .expect("sync state should persist");
             crate::db::publish_mempool_history_proof(
@@ -1227,7 +1237,7 @@ mod tests {
             None,
             None,
         );
-        address.last_completed_at = Some(now - chrono::Duration::seconds(10));
+        address.last_completed_at = Some(now - jiff::SignedDuration::from_secs(10));
         address.last_result = Some(TransactionSyncResult::Success);
 
         assert!(!is_on_cooldown(
@@ -1244,8 +1254,8 @@ mod tests {
             let now = test_utc_now();
             let clock = FakeClock::new(now);
             let run = make_run_context(&clock);
-            let cooldown = chrono::Duration::from_std(ADDRESS_SYNC_COOLDOWN)
-                .expect("cooldown should convert to chrono duration");
+            let cooldown = jiff::SignedDuration::try_from(ADDRESS_SYNC_COOLDOWN)
+                .expect("cooldown should convert to a signed duration");
             let mut address = make_sync_address(
                 "bc1qcooldownboundary",
                 SyncedAssetId::Bitcoin,
@@ -1304,8 +1314,8 @@ mod tests {
             let now = test_utc_now();
             let clock = FakeClock::new(now);
             let run = make_run_context(&clock);
-            let failed_cooldown = chrono::Duration::from_std(FAILED_ADDRESS_SYNC_COOLDOWN)
-                .expect("failed cooldown should convert to chrono duration");
+            let failed_cooldown = jiff::SignedDuration::try_from(FAILED_ADDRESS_SYNC_COOLDOWN)
+                .expect("failed cooldown should convert to a signed duration");
             let mut address = make_sync_address(
                 "bc1qfailedbalancefreshness",
                 SyncedAssetId::Bitcoin,
@@ -1373,7 +1383,7 @@ mod tests {
                 None,
                 None,
             );
-            address.last_completed_at = Some(now - chrono::Duration::seconds(10));
+            address.last_completed_at = Some(now - jiff::SignedDuration::from_secs(10));
             address.last_result = Some(TransactionSyncResult::Success);
             address.mempool_backfill_cursor_txid = Some(
                 MempoolCursorTxid::parse(
@@ -1429,8 +1439,8 @@ mod tests {
             let now = test_utc_now();
             let clock = FakeClock::new(now);
             let run = make_run_context(&clock);
-            let failed_cooldown = chrono::Duration::from_std(FAILED_ADDRESS_SYNC_COOLDOWN)
-                .expect("failed cooldown should convert to chrono duration");
+            let failed_cooldown = jiff::SignedDuration::try_from(FAILED_ADDRESS_SYNC_COOLDOWN)
+                .expect("failed cooldown should convert to a signed duration");
             let mut address = make_sync_address(
                 "bc1qmanualfailedbalancefreshness",
                 SyncedAssetId::Bitcoin,
@@ -1498,7 +1508,13 @@ mod tests {
                 None,
                 None,
             );
-            record_rate_limit(run.user_id, LABEL_ETHERSCAN, clock.instant_now(), None);
+            record_rate_limit(
+                run.user_id,
+                LABEL_ETHERSCAN,
+                clock.instant_now(),
+                Some(429),
+                None,
+            );
 
             let mut chain_tip_cache = ChainTipCache::default();
             let http_counters = SyncHttpCounters::new();
@@ -1560,7 +1576,7 @@ mod tests {
         address.mempool_backfill_cursor_txid = None;
         address.has_api_confirmed_balance = true;
         address.last_completed_at =
-            Some(now - chrono::Duration::from_std(ADDRESS_SYNC_COOLDOWN * 2).unwrap());
+            Some(now - jiff::SignedDuration::try_from(ADDRESS_SYNC_COOLDOWN * 2).unwrap());
         address.last_result = Some(TransactionSyncResult::Success);
 
         let mut chain_tip_cache = ChainTipCache::default();
@@ -1631,7 +1647,7 @@ mod tests {
         );
         address.last_tip_height = Some(tip);
         address.last_completed_at =
-            Some(now - chrono::Duration::from_std(ADDRESS_SYNC_COOLDOWN * 2).unwrap());
+            Some(now - jiff::SignedDuration::try_from(ADDRESS_SYNC_COOLDOWN * 2).unwrap());
         address.last_result = Some(TransactionSyncResult::Success);
         persist_sync_address_for_test(run, &address);
 
@@ -1707,7 +1723,7 @@ mod tests {
                 .expect("cursor should parse"),
             );
             address.last_completed_at =
-                Some(now - chrono::Duration::from_std(ADDRESS_SYNC_COOLDOWN * 2).unwrap());
+                Some(now - jiff::SignedDuration::try_from(ADDRESS_SYNC_COOLDOWN * 2).unwrap());
             address.last_result = Some(TransactionSyncResult::Success);
             persist_sync_address_for_test(run, &address);
 

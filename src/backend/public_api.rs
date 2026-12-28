@@ -10,8 +10,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use chrono::{DateTime, Utc};
 use dioxus::server::FullstackState;
+use jiff::Timestamp;
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -53,7 +53,7 @@ fn unauthorized() -> ApiErrorEnvelope {
     ApiErrorEnvelope::unauthorized("Invalid Client Key")
 }
 
-fn record_is_expired(record: &ClientCapabilityRecord, now: DateTime<Utc>) -> bool {
+fn record_is_expired(record: &ClientCapabilityRecord, now: Timestamp) -> bool {
     record
         .expires_at
         .is_some_and(|expires_at| expires_at <= now)
@@ -77,10 +77,7 @@ fn ensure_permission(
     }
 }
 
-fn expire_record(
-    record: &ClientCapabilityRecord,
-    now: DateTime<Utc>,
-) -> Result<(), ApiErrorEnvelope> {
+fn expire_record(record: &ClientCapabilityRecord, now: Timestamp) -> Result<(), ApiErrorEnvelope> {
     crate::auth::lifecycle::shutdown_expired_client_capability(
         record.user_id,
         record.capability_id,
@@ -155,7 +152,7 @@ fn authorize_client_request(
     else {
         return Err(unauthorized());
     };
-    let now = Utc::now();
+    let now = Timestamp::now();
     if !record_has_active_authority(&initial) {
         return Err(unauthorized());
     }
@@ -190,7 +187,7 @@ fn authorize_client_request(
     {
         return Err(unauthorized());
     }
-    let rechecked_at = Utc::now();
+    let rechecked_at = Timestamp::now();
     if record_is_expired(&record, rechecked_at) {
         drop(lease);
         expire_record(&record, rechecked_at)?;
@@ -215,7 +212,7 @@ fn authorize_client_request(
         );
         ApiErrorEnvelope::internal()
     })?;
-    let activity_at = Utc::now();
+    let activity_at = Timestamp::now();
     if record_is_expired(&record, activity_at) {
         drop(lease);
         expire_record(&record, activity_at)?;
@@ -431,7 +428,7 @@ mod tests {
             wrap_nonce,
             permission: ClientPermission::BalancesRead,
             permission_cap: None,
-            created_at: DateTime::from_str("2026-08-06T12:00:00Z").unwrap(),
+            created_at: Timestamp::from_str("2026-08-06T12:00:00Z").unwrap(),
             expires_at: None,
             last_used_at: None,
             revoked_at: None,

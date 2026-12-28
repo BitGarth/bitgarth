@@ -9,7 +9,7 @@ use crate::wallets::{
     ValidatedManualAssetUnitCode, ValidatedUpdateManualAssetBalanceAssertionRequest,
     WALLET_LABEL_MAX_LENGTH, WalletAccountId, WalletId,
 };
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{Timestamp, civil::Date};
 use rusqlite::{OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
@@ -17,7 +17,7 @@ use std::str::FromStr;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ManualAssetBalanceAssertionRecord {
     pub(crate) assertion_id: ManualAssetBalanceAssertionId,
-    pub(crate) asserted_on: NaiveDate,
+    pub(crate) asserted_on: Date,
     pub(crate) balance: UnsignedAmount,
     pub(crate) note: Option<String>,
 }
@@ -53,9 +53,9 @@ pub(crate) struct ManualAssetAccountHistoryData {
     pub(crate) precision_status: ManualAssetPrecisionStatus,
     pub(crate) precision_shared_with_other_accounts: bool,
     pub(crate) opening_balance_state: ManualAssetBalanceState,
-    pub(crate) opening_balance_date: Option<NaiveDate>,
+    pub(crate) opening_balance_date: Option<Date>,
     pub(crate) closing_balance_state: ManualAssetBalanceState,
-    pub(crate) closing_balance_date: Option<NaiveDate>,
+    pub(crate) closing_balance_date: Option<Date>,
     pub(crate) assertions: ManualAssetBalanceAssertionPage,
 }
 
@@ -67,9 +67,9 @@ pub(crate) struct ManualAssetWalletReportRowData {
     pub(crate) unit_code: ValidatedManualAssetUnitCode,
     pub(crate) decimal_precision: ManualAssetDisplayScale,
     pub(crate) opening_balance_state: ManualAssetBalanceState,
-    pub(crate) opening_balance_date: Option<NaiveDate>,
+    pub(crate) opening_balance_date: Option<Date>,
     pub(crate) closing_balance_state: ManualAssetBalanceState,
-    pub(crate) closing_balance_date: Option<NaiveDate>,
+    pub(crate) closing_balance_date: Option<Date>,
 }
 
 #[derive(Debug, Clone)]
@@ -125,7 +125,7 @@ struct ManualAssetWalletReportMeta {
     asset_id: crate::asset_capabilities::AssetId,
     unit_code: ValidatedManualAssetUnitCode,
     decimal_precision: ManualAssetDisplayScale,
-    created_at_date: NaiveDate,
+    created_at_date: Date,
 }
 
 struct ManualAssetAccountSnapshotForAssertions {
@@ -168,8 +168,8 @@ struct SameUnitPrecisionReadMeta {
     precision_shared_with_other_accounts: bool,
 }
 
-fn parse_asserted_on(raw: &str, field_name: &'static str) -> Result<NaiveDate, DbError> {
-    NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+fn parse_asserted_on(raw: &str, field_name: &'static str) -> Result<Date, DbError> {
+    Date::strptime("%Y-%m-%d", raw)
         .map_err(|err| DbError::new(format!("Invalid {field_name} in DB: {err}")))
 }
 
@@ -204,7 +204,7 @@ fn total_to_u32(total: usize) -> Result<u32, DbError> {
 
 fn latest_assertion_on_or_before(
     assertions: &[ManualAssetBalanceAssertionRecord],
-    date: NaiveDate,
+    date: Date,
 ) -> Option<&ManualAssetBalanceAssertionRecord> {
     assertions
         .iter()
@@ -214,8 +214,8 @@ fn latest_assertion_on_or_before(
 
 fn resolve_opening_balance_state(
     assertions: &[ManualAssetBalanceAssertionRecord],
-    start_date: Option<NaiveDate>,
-) -> (ManualAssetBalanceState, Option<NaiveDate>) {
+    start_date: Option<Date>,
+) -> (ManualAssetBalanceState, Option<Date>) {
     match start_date {
         Some(start_date) => {
             let balance_state = latest_assertion_on_or_before(assertions, start_date)
@@ -235,8 +235,8 @@ fn resolve_opening_balance_state(
 
 fn resolve_closing_balance_state(
     assertions: &[ManualAssetBalanceAssertionRecord],
-    end_date: Option<NaiveDate>,
-) -> (ManualAssetBalanceState, Option<NaiveDate>) {
+    end_date: Option<Date>,
+) -> (ManualAssetBalanceState, Option<Date>) {
     match end_date {
         Some(end_date) => {
             let balance_state = latest_assertion_on_or_before(assertions, end_date)
@@ -258,9 +258,9 @@ fn resolve_closing_balance_state(
 
 fn resolve_wallet_report_balance_state(
     assertions: &[ManualAssetBalanceAssertionRecord],
-    boundary_date: NaiveDate,
-    account_created_date: NaiveDate,
-) -> (ManualAssetBalanceState, Option<NaiveDate>) {
+    boundary_date: Date,
+    account_created_date: Date,
+) -> (ManualAssetBalanceState, Option<Date>) {
     // A balance assertion on or before the boundary is authoritative and
     // carries forward indefinitely, even across years and even when it is
     // back-dated before the account row was created. Check it before applying
@@ -284,8 +284,8 @@ fn resolve_wallet_report_balance_state(
 
 fn filter_assertions_by_date_range(
     assertions: &[ManualAssetBalanceAssertionRecord],
-    start_date: Option<NaiveDate>,
-    end_date: Option<NaiveDate>,
+    start_date: Option<Date>,
+    end_date: Option<Date>,
 ) -> Vec<ManualAssetBalanceAssertionRecord> {
     assertions
         .iter()
@@ -333,8 +333,8 @@ fn paginate_assertions(
 
 fn project_assertion_history(
     assertions: &[ManualAssetBalanceAssertionRecord],
-    start_date: Option<NaiveDate>,
-    end_date: Option<NaiveDate>,
+    start_date: Option<Date>,
+    end_date: Option<Date>,
     sort: TransactionSortDirection,
     page: u32,
     page_size: u32,
@@ -632,7 +632,8 @@ fn load_wallet_report_manual_accounts(
                     "Invalid manual wallet report account created_at in DB: {err}"
                 ))
             })?
-            .date_naive();
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .date();
 
         accounts.push(ManualAssetWalletReportMeta {
             account_id,
@@ -695,7 +696,7 @@ struct ManualAssetAssertionWriteContext {
 
 fn load_manual_asset_assertion_policy(
     user_id: crate::models::UserId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<crate::payments::types::AccountAllowancePolicy, ManualAssetAssertionDbError> {
     let entitlements = crate::payments::entitlements::load_feature_entitlements(user_id, now)?;
     Ok(entitlements.account_allowance_policy)
@@ -768,13 +769,11 @@ fn ensure_manual_account_assertions_writable_in_tx(
                 )));
             }
         };
-        let created_at = DateTime::parse_from_rfc3339(&created_at_raw)
-            .map(|value| value.with_timezone(&Utc))
-            .map_err(|err| {
-                DbError::new(format!(
-                    "Invalid supported account created_at for assertion write: {err}"
-                ))
-            })?;
+        let created_at = created_at_raw.parse::<Timestamp>().map_err(|err| {
+            DbError::new(format!(
+                "Invalid supported account created_at for assertion write: {err}"
+            ))
+        })?;
         records.push(crate::account_limits::SupportedAccountLimitRecord {
             account_id: WalletAccountId::from_str(&account_id_raw)
                 .map_err(|err| DbError::new(format!("Invalid supported account id: {err}")))?,
@@ -1097,7 +1096,7 @@ fn load_current_balances_from(
 pub(crate) fn add_manual_asset_balance_assertion(
     user_id: crate::models::UserId,
     request: ValidatedAddManualAssetBalanceAssertionRequest,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<ManualAssetBalanceAssertionId, ManualAssetAssertionDbError> {
     let policy = load_manual_asset_assertion_policy(user_id, now)?;
     with_user_db_mut(user_id, |conn| {
@@ -1129,13 +1128,13 @@ pub(crate) fn add_manual_asset_balance_assertion(
             params![
                 assertion_id.to_string(),
                 request.account_id.to_string(),
-                request.asserted_on.format("%Y-%m-%d").to_string(),
+                request.asserted_on.strftime("%Y-%m-%d").to_string(),
                 balance_parts.hi,
                 balance_parts.lo,
                 note,
                 request.balance.trimmed(),
-                now.to_rfc3339(),
-                now.to_rfc3339(),
+                crate::timestamps::rfc3339(now),
+                crate::timestamps::rfc3339(now),
             ],
         );
 
@@ -1163,7 +1162,7 @@ pub(crate) fn add_manual_asset_balance_assertion(
 pub(crate) fn update_manual_asset_balance_assertion(
     user_id: crate::models::UserId,
     request: ValidatedUpdateManualAssetBalanceAssertionRequest,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), ManualAssetAssertionDbError> {
     let policy = load_manual_asset_assertion_policy(user_id, now)?;
     with_user_db_mut(user_id, |conn| {
@@ -1200,12 +1199,12 @@ pub(crate) fn update_manual_asset_balance_assertion(
                  updated_at = ?6
              WHERE id = ?7",
             params![
-                request.asserted_on.format("%Y-%m-%d").to_string(),
+                request.asserted_on.strftime("%Y-%m-%d").to_string(),
                 balance_parts.hi,
                 balance_parts.lo,
                 note,
                 request.balance.trimmed(),
-                now.to_rfc3339(),
+                crate::timestamps::rfc3339(now),
                 request.assertion_id.to_string(),
             ],
         ) {
@@ -1238,7 +1237,7 @@ pub(crate) fn delete_manual_asset_balance_assertion(
     expected_account: Option<WalletAccountId>,
     assertion_id: ManualAssetBalanceAssertionId,
 ) -> Result<(), ManualAssetAssertionDbError> {
-    let policy = load_manual_asset_assertion_policy(user_id, Utc::now())?;
+    let policy = load_manual_asset_assertion_policy(user_id, Timestamp::now())?;
     with_user_db_mut(user_id, |conn| {
         let tx = conn.transaction().map_err(|err| {
             DbError::new(format!("Failed to start manual assertion delete: {err}"))
@@ -1275,8 +1274,8 @@ pub(crate) fn load_manual_asset_account_history(
     page: u32,
     page_size: u32,
     sort: TransactionSortDirection,
-    start_date: Option<NaiveDate>,
-    end_date: Option<NaiveDate>,
+    start_date: Option<Date>,
+    end_date: Option<Date>,
 ) -> Result<ManualAssetAccountHistoryData, ManualAssetAssertionDbError> {
     with_user_db(user_id, |conn| {
         let meta = load_manual_asset_account_meta(conn, account_id).map_err(|err| {
@@ -1322,8 +1321,8 @@ pub(crate) fn load_manual_asset_account_history(
 pub(crate) fn load_manual_asset_wallet_report_rows(
     user_id: crate::models::UserId,
     wallet_id: WalletId,
-    start_date: NaiveDate,
-    end_date: NaiveDate,
+    start_date: Date,
+    end_date: Date,
 ) -> Result<Vec<ManualAssetWalletReportRowData>, DbError> {
     with_user_db(user_id, |conn| {
         let mut rows = Vec::new();
@@ -1366,15 +1365,15 @@ mod pure_tests {
 
     fn assertion(
         id: u128,
-        year: i32,
-        month: u32,
-        day: u32,
+        year: i16,
+        month: i8,
+        day: i8,
         balance: u128,
     ) -> ManualAssetBalanceAssertionRecord {
         ManualAssetBalanceAssertionRecord {
             assertion_id: ManualAssetBalanceAssertionId::from_str(&format!("{id:026}"))
                 .unwrap_or_else(|_| ManualAssetBalanceAssertionId::new()),
-            asserted_on: NaiveDate::from_ymd_opt(year, month, day).expect("valid date"),
+            asserted_on: Date::new(year, month, day).expect("valid date"),
             balance: amount(balance),
             note: None,
         }
@@ -1387,34 +1386,34 @@ mod pure_tests {
         // account creation date yet on/after the assertion, so the asserted
         // balance must carry forward rather than being floored to zero.
         let assertions = vec![assertion(1, 2025, 12, 31, 100)];
-        let created_at = NaiveDate::from_ymd_opt(2026, 6, 16).expect("valid date");
+        let created_at = Date::new(2026, 6, 16).expect("valid date");
 
         let (opening_state, opening_date) = resolve_wallet_report_balance_state(
             &assertions,
-            NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date"),
+            Date::new(2026, 1, 1).expect("valid date"),
             created_at,
         );
 
         assert_eq!(opening_state, ManualAssetBalanceState::Known(amount(100)));
         assert_eq!(
             opening_date,
-            Some(NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date"))
+            Some(Date::new(2026, 1, 1).expect("valid date"))
         );
     }
 
     #[test]
     fn wallet_report_boundary_before_manual_account_creation_is_zero() {
         let assertions = vec![assertion(1, 2026, 6, 13, 123)];
-        let created_at = NaiveDate::from_ymd_opt(2026, 6, 13).expect("valid date");
+        let created_at = Date::new(2026, 6, 13).expect("valid date");
 
         let (opening_state, opening_date) = resolve_wallet_report_balance_state(
             &assertions,
-            NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date"),
+            Date::new(2026, 1, 1).expect("valid date"),
             created_at,
         );
         let (closing_state, closing_date) = resolve_wallet_report_balance_state(
             &assertions,
-            NaiveDate::from_ymd_opt(2026, 6, 16).expect("valid date"),
+            Date::new(2026, 6, 16).expect("valid date"),
             created_at,
         );
 
@@ -1424,12 +1423,12 @@ mod pure_tests {
         );
         assert_eq!(
             opening_date,
-            Some(NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date"))
+            Some(Date::new(2026, 1, 1).expect("valid date"))
         );
         assert_eq!(closing_state, ManualAssetBalanceState::Known(amount(123)));
         assert_eq!(
             closing_date,
-            Some(NaiveDate::from_ymd_opt(2026, 6, 16).expect("valid date"))
+            Some(Date::new(2026, 6, 16).expect("valid date"))
         );
     }
 
@@ -1443,10 +1442,10 @@ mod pure_tests {
 
         let (state, date) = resolve_opening_balance_state(
             &assertions,
-            Some(NaiveDate::from_ymd_opt(2026, 1, 15).expect("valid date")),
+            Some(Date::new(2026, 1, 15).expect("valid date")),
         );
 
-        assert_eq!(date, NaiveDate::from_ymd_opt(2026, 1, 15));
+        assert_eq!(date, Date::new(2026, 1, 15).ok());
         assert_eq!(state, ManualAssetBalanceState::Known(amount(250)));
     }
 
@@ -1459,10 +1458,10 @@ mod pure_tests {
 
         let (state, date) = resolve_opening_balance_state(
             &assertions,
-            Some(NaiveDate::from_ymd_opt(2026, 1, 10).expect("valid date")),
+            Some(Date::new(2026, 1, 10).expect("valid date")),
         );
 
-        assert_eq!(date, NaiveDate::from_ymd_opt(2026, 1, 10));
+        assert_eq!(date, Date::new(2026, 1, 10).ok());
         assert_eq!(state, ManualAssetBalanceState::Known(amount(250)));
     }
 
@@ -1473,10 +1472,7 @@ mod pure_tests {
         let (state, date) = resolve_opening_balance_state(&assertions, None);
 
         assert_eq!(state, ManualAssetBalanceState::Known(amount(100)));
-        assert_eq!(
-            date,
-            Some(NaiveDate::from_ymd_opt(2026, 1, 2).expect("valid date"))
-        );
+        assert_eq!(date, Some(Date::new(2026, 1, 2).expect("valid date")));
     }
 
     #[test]
@@ -1495,14 +1491,11 @@ mod pure_tests {
 
         let (state, date) = resolve_opening_balance_state(
             &assertions,
-            Some(NaiveDate::from_ymd_opt(2026, 1, 5).expect("valid date")),
+            Some(Date::new(2026, 1, 5).expect("valid date")),
         );
 
         assert_eq!(state, ManualAssetBalanceState::Unknown);
-        assert_eq!(
-            date,
-            Some(NaiveDate::from_ymd_opt(2026, 1, 5).expect("valid date"))
-        );
+        assert_eq!(date, Some(Date::new(2026, 1, 5).expect("valid date")));
     }
 
     #[test]
@@ -1511,13 +1504,10 @@ mod pure_tests {
 
         let (state, date) = resolve_closing_balance_state(
             &assertions,
-            Some(NaiveDate::from_ymd_opt(2026, 1, 10).expect("valid date")),
+            Some(Date::new(2026, 1, 10).expect("valid date")),
         );
 
-        assert_eq!(
-            date,
-            Some(NaiveDate::from_ymd_opt(2026, 1, 10).expect("valid date"))
-        );
+        assert_eq!(date, Some(Date::new(2026, 1, 10).expect("valid date")));
         assert_eq!(
             state,
             ManualAssetBalanceState::Known(UnsignedAmount::zero())
@@ -1534,8 +1524,8 @@ mod pure_tests {
 
         let page = project_assertion_history(
             &assertions,
-            Some(NaiveDate::from_ymd_opt(2026, 1, 5).expect("valid date")),
-            Some(NaiveDate::from_ymd_opt(2026, 1, 31).expect("valid date")),
+            Some(Date::new(2026, 1, 5).expect("valid date")),
+            Some(Date::new(2026, 1, 31).expect("valid date")),
             TransactionSortDirection::Descending,
             1,
             50,
@@ -1545,11 +1535,11 @@ mod pure_tests {
         assert_eq!(page.total, 2);
         assert_eq!(
             page.rows[0].asserted_on,
-            NaiveDate::from_ymd_opt(2026, 1, 20).expect("valid date")
+            Date::new(2026, 1, 20).expect("valid date")
         );
         assert_eq!(
             page.rows[1].asserted_on,
-            NaiveDate::from_ymd_opt(2026, 1, 10).expect("valid date")
+            Date::new(2026, 1, 10).expect("valid date")
         );
     }
 }
@@ -1562,7 +1552,6 @@ mod inactive_account_tests {
         AddManualAssetBalanceAssertionRequest, IdentitySource, RawManualAssetBalance,
         ReportDateParam, UpdateManualAssetBalanceAssertionRequest,
     };
-    use chrono::TimeZone;
 
     struct InactiveManualAccountFixture {
         user_id: crate::models::UserId,
@@ -1570,23 +1559,23 @@ mod inactive_account_tests {
         assertion_id: ManualAssetBalanceAssertionId,
     }
 
-    fn timestamp(second: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 6, 18, 12, 0, second)
-            .single()
+    fn timestamp(second: i8) -> Timestamp {
+        jiff::tz::Offset::UTC
+            .to_timestamp(jiff::civil::datetime(2026, 6, 18, 12, 0, second, 0))
             .expect("valid timestamp")
     }
 
-    fn timestamp_after_start(seconds: u32) -> DateTime<Utc> {
-        timestamp(0) + chrono::Duration::seconds(i64::from(seconds))
+    fn timestamp_after_start(seconds: u32) -> Timestamp {
+        timestamp(0) + jiff::SignedDuration::from_secs(i64::from(seconds))
     }
 
-    fn assertion_date(day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 6, day).expect("valid date")
+    fn assertion_date(day: i8) -> Date {
+        Date::new(2026, 6, day).expect("valid date")
     }
 
     fn validated_add_request(
         account_id: WalletAccountId,
-        asserted_on: NaiveDate,
+        asserted_on: Date,
         balance: &str,
     ) -> ValidatedAddManualAssetBalanceAssertionRequest {
         AddManualAssetBalanceAssertionRequest {
@@ -1602,7 +1591,7 @@ mod inactive_account_tests {
     fn validated_update_request(
         assertion_id: ManualAssetBalanceAssertionId,
         account_id: WalletAccountId,
-        asserted_on: NaiveDate,
+        asserted_on: Date,
         balance: &str,
     ) -> ValidatedUpdateManualAssetBalanceAssertionRequest {
         UpdateManualAssetBalanceAssertionRequest {
@@ -1616,7 +1605,7 @@ mod inactive_account_tests {
         .expect("valid update assertion request")
     }
 
-    fn insert_wallet(user_id: crate::models::UserId, wallet_id: WalletId, now: DateTime<Utc>) {
+    fn insert_wallet(user_id: crate::models::UserId, wallet_id: WalletId, now: Timestamp) {
         with_user_db_mut(user_id, |conn| -> Result<(), DbError> {
             conn.execute(
                 "INSERT INTO wallets
@@ -1625,7 +1614,7 @@ mod inactive_account_tests {
                 params![
                     wallet_id.to_string(),
                     IdentitySource::UserProvided.as_str(),
-                    now.to_rfc3339(),
+                    crate::timestamps::rfc3339(now),
                 ],
             )
             .map_err(|err| DbError::new(format!("wallet insert failed: {err}")))?;
@@ -1639,7 +1628,7 @@ mod inactive_account_tests {
         wallet_id: WalletId,
         account_id: WalletAccountId,
         label: &str,
-        created_at: DateTime<Utc>,
+        created_at: Timestamp,
     ) {
         with_user_db_mut(user_id, |conn| -> Result<(), DbError> {
             conn.execute(
@@ -1656,7 +1645,7 @@ mod inactive_account_tests {
                     wallet_id.to_string(),
                     label,
                     label.to_ascii_lowercase(),
-                    created_at.to_rfc3339(),
+                    crate::timestamps::rfc3339(created_at),
                 ],
             )
             .map_err(|err| DbError::new(format!("manual account insert failed: {err}")))?;
@@ -1669,9 +1658,9 @@ mod inactive_account_tests {
         user_id: crate::models::UserId,
         account_id: WalletAccountId,
         assertion_id: ManualAssetBalanceAssertionId,
-        asserted_on: NaiveDate,
+        asserted_on: Date,
         balance_lo: i64,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) {
         with_user_db_mut(user_id, |conn| -> Result<(), DbError> {
             conn.execute(
@@ -1682,10 +1671,10 @@ mod inactive_account_tests {
                 params![
                     assertion_id.to_string(),
                     account_id.to_string(),
-                    asserted_on.format("%Y-%m-%d").to_string(),
+                    asserted_on.strftime("%Y-%m-%d").to_string(),
                     balance_lo,
                     balance_lo.to_string(),
-                    now.to_rfc3339(),
+                    crate::timestamps::rfc3339(now),
                 ],
             )
             .map_err(|err| DbError::new(format!("assertion insert failed: {err}")))?;
@@ -1914,8 +1903,8 @@ mod tests {
         let wallet_id = WalletId::new();
         let account_id = WalletAccountId::new();
         let assertion_id = ManualAssetBalanceAssertionId::new();
-        let now = Utc::now().to_rfc3339();
-        let asserted_on = NaiveDate::from_ymd_opt(2026, 2, 5).expect("valid date");
+        let now = crate::timestamps::rfc3339(Timestamp::now());
+        let asserted_on = Date::new(2026, 2, 5).expect("valid date");
 
         with_user_db_mut(user_id, |conn| -> Result<(), DbError> {
             conn.execute(
@@ -1945,7 +1934,7 @@ mod tests {
                 params![
                     assertion_id.to_string(),
                     account_id.to_string(),
-                    asserted_on.format("%Y-%m-%d").to_string(),
+                    asserted_on.strftime("%Y-%m-%d").to_string(),
                     &now,
                 ],
             )
@@ -1980,8 +1969,8 @@ mod tests {
         let rows = load_manual_asset_wallet_report_rows(
             user_id,
             wallet_id,
-            NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date"),
-            NaiveDate::from_ymd_opt(2026, 12, 31).expect("valid date"),
+            Date::new(2026, 1, 1).expect("valid date"),
+            Date::new(2026, 12, 31).expect("valid date"),
         )
         .expect("wallet report loads from snapshot columns");
         let row = rows

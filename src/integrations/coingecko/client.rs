@@ -3,6 +3,7 @@
 //! Thin wrapper around `TracedBlockingClient` that builds URLs and decodes
 //! responses for the CoinGecko REST API. Server-only.
 
+use super::pacing::{KEYLESS_SCHEDULE, KeylessAccess};
 use super::{
     CoinGeckoCredentialMode, CoingeckoCoinDetail, CoingeckoListCoin,
     CoingeckoMarketChartRangeResponse, SimplePriceResponse,
@@ -10,11 +11,13 @@ use super::{
 use crate::traces::client::{
     TracedBlockingClient, TransportErrorKind, TransportFailure, TransportFailureStage,
 };
+use std::time::Instant;
 use url::Url;
 
 const PUBLIC_BASE_URL: &str = "https://api.coingecko.com/api/v3/";
 const PRO_BASE_URL: &str = "https://pro-api.coingecko.com/api/v3/";
 const PRO_HEADER_NAME: &str = "x-cg-pro-api-key";
+const FALLBACK_RETRY_SECS: i64 = 15 * 60;
 const MAX_HISTORY_RETRY_SECS: i64 = 24 * 60 * 60;
 
 #[cfg(feature = "dev-config")]
@@ -35,6 +38,17 @@ fn dev_base_url_override() -> Result<Option<Url>, CoingeckoError> {
 
 #[derive(Debug)]
 pub(crate) enum CoingeckoError {
+    Paced {
+        retry_at: i64,
+    },
+    Cooldown {
+        retry_at: i64,
+    },
+    ProviderCooldown {
+        retry_at: i64,
+    },
+    ScheduleUnavailable,
+    AccessRevoked,
     Url(String),
     Transport(TransportFailure),
     Decode(String),
@@ -46,8 +60,7 @@ pub(crate) enum CoingeckoError {
     },
     UnexpectedResponse {
         status_code: u16,
-        headers: Vec<(String, String)>,
-        body: String,
+        retry_after: Option<String>,
     },
 }
 
@@ -63,31 +76,25 @@ impl std::fmt::Display for CoingeckoError {
                 )
             }
             Self::Decode(message) => write!(f, "coingecko decode error: {message}"),
+            Self::Cooldown { retry_at } | Self::ProviderCooldown { retry_at } => {
+                write!(f, "CoinGecko cooldown until {retry_at} UTC (Unix seconds)")
+            }
+            Self::Paced { retry_at } => write!(
+                f,
+                "CoinGecko public request slot available at {retry_at} UTC (Unix seconds)"
+            ),
+            Self::ScheduleUnavailable => f.write_str("CoinGecko request schedule unavailable"),
+            Self::AccessRevoked => f.write_str("CoinGecko price fetching disabled"),
             Self::Api {
                 status_code,
                 error_code,
-                error_message,
-                retry_after,
-            } => {
-                write!(
-                    f,
-                    "coingecko api error {status_code} (error_code={error_code}): {error_message}"
-                )?;
-                if let Some(ra) = retry_after {
-                    write!(f, " (Retry-After: {ra})")?;
-                }
-                Ok(())
-            }
-            Self::UnexpectedResponse {
-                status_code,
-                headers,
-                body,
-            } => {
-                write!(f, "coingecko unexpected response {status_code}\nheaders:")?;
-                for (k, v) in headers {
-                    write!(f, "\n  {k}: {v}")?;
-                }
-                write!(f, "\nbody: {body}")
+                ..
+            } => write!(
+                f,
+                "CoinGecko returned HTTP {status_code} (API code {error_code})"
+            ),
+            Self::UnexpectedResponse { status_code, .. } => {
+                write!(f, "CoinGecko returned HTTP {status_code}")
             }
         }
     }
@@ -103,72 +110,73 @@ impl CoingeckoError {
     ) -> Self {
         use super::CoingeckoApiErrorEnvelope::{Direct, Nested};
 
+        let retry_after = headers
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
         if let Ok(Direct(api_error) | Nested { error: api_error }) = serde_json::from_str(&body) {
             Self::Api {
                 status_code,
                 error_code: api_error.status.error_code,
                 error_message: api_error.status.error_message,
-                retry_after: headers
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::to_owned),
+                retry_after,
             }
         } else {
             Self::UnexpectedResponse {
                 status_code,
-                headers: headers
-                    .iter()
-                    .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("<non-utf8>").to_owned()))
-                    .collect(),
-                body,
+                retry_after,
             }
         }
     }
 
-    pub(crate) fn history_retry_at(&self, now: chrono::DateTime<chrono::Utc>) -> Option<i64> {
-        // Keyless callers share a 15-minute backoff for a 429 without a usable header.
-        self.explicit_history_retry_at(now)
-            .or_else(|| self.is_rate_limited().then(|| now.timestamp() + 900))
+    fn keyless_cooldown(
+        status: u16,
+        header: Option<&str>,
+        now: jiff::Timestamp,
+    ) -> Option<(i64, &'static str)> {
+        Self::parse_retry_after(status, header, now)
+            .map(|deadline| (deadline, "retry_after"))
+            .or_else(|| {
+                (status == 429).then(|| (now.as_second() + FALLBACK_RETRY_SECS, "fallback"))
+            })
     }
 
-    pub(crate) fn explicit_history_retry_at(
-        &self,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Option<i64> {
+    pub(crate) fn explicit_history_retry_at(&self, now: jiff::Timestamp) -> Option<i64> {
         let (status, header) = match self {
             Self::Api {
                 status_code,
                 retry_after,
                 ..
-            } => (*status_code, retry_after.as_deref()),
-            Self::UnexpectedResponse {
+            }
+            | Self::UnexpectedResponse {
                 status_code,
-                headers,
-                ..
-            } => (
-                *status_code,
-                headers
-                    .iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
-                    .map(|(_, v)| v.as_str()),
-            ),
+                retry_after,
+            } => (*status_code, retry_after.as_deref()),
+            Self::Cooldown { retry_at } | Self::ProviderCooldown { retry_at } => {
+                return Some(*retry_at);
+            }
             _ => return None,
         };
+        Self::parse_retry_after(status, header, now)
+    }
+
+    fn parse_retry_after(status: u16, header: Option<&str>, now: jiff::Timestamp) -> Option<i64> {
         if !matches!(status, 429 | 503) {
             return None;
         }
         let value = header?.trim();
-        let earliest = now.timestamp() + 1;
+        let earliest = now.as_second() + 1;
         if let Ok(seconds) = value.parse::<u64>() {
             // Round the relative deadline up when persisting whole seconds.
-            let receipt_ceiling = now.timestamp() + i64::from(now.timestamp_subsec_nanos() != 0);
+            let receipt_ceiling = now.as_second() + i64::from(now.subsec_nanosecond() != 0);
             let delay = seconds.min(MAX_HISTORY_RETRY_SECS as u64) as i64;
             return Some((receipt_ceiling + delay).max(earliest));
         }
-        let absolute = chrono::DateTime::parse_from_rfc2822(value)
+        let absolute = jiff::fmt::rfc2822::DateTimeParser::new()
+            .parse_timestamp(value)
             .ok()?
-            .timestamp();
-        Some(absolute.clamp(earliest, now.timestamp() + MAX_HISTORY_RETRY_SECS))
+            .as_second();
+        Some(absolute.clamp(earliest, now.as_second() + MAX_HISTORY_RETRY_SECS))
     }
 
     pub(crate) fn is_history_limit(&self) -> bool {
@@ -184,8 +192,8 @@ impl CoingeckoError {
     /// A daily sample starts at midnight UTC. Keep the exact cutoff instant eligible.
     pub(crate) fn public_history_unavailable_through(
         &self,
-        requested_at: chrono::DateTime<chrono::Utc>,
-    ) -> Option<chrono::NaiveDate> {
+        requested_at: jiff::Timestamp,
+    ) -> Option<jiff::civil::Date> {
         const PUBLIC_WINDOW: &str =
             "Public API users are limited to querying historical data within the past 365 days.";
         match self {
@@ -194,8 +202,12 @@ impl CoingeckoError {
                 error_message,
                 ..
             } if error_message.contains(PUBLIC_WINDOW) => {
-                let cutoff = requested_at - chrono::Duration::days(365);
-                Some((cutoff - chrono::Duration::seconds(1)).date_naive())
+                let cutoff = requested_at - jiff::SignedDuration::from_hours(24 * 365);
+                Some(
+                    (cutoff - jiff::SignedDuration::from_secs(1))
+                        .to_zoned(jiff::tz::TimeZone::UTC)
+                        .date(),
+                )
             }
             _ => None,
         }
@@ -263,6 +275,7 @@ impl CoinGeckoCredentialMode {
 
 pub(crate) struct CoingeckoClient {
     client: TracedBlockingClient,
+    access: KeylessAccess,
     base_url: Url,
     header: Option<(String, String)>,
     license_scope: &'static str,
@@ -325,6 +338,7 @@ impl CoingeckoClient {
         };
         Self {
             client,
+            access: KeylessAccess::CatalogGenerator,
             base_url,
             header,
             license_scope,
@@ -334,10 +348,12 @@ impl CoingeckoClient {
     pub(crate) fn from_credential_mode(
         client: TracedBlockingClient,
         mode: CoinGeckoCredentialMode,
+        access: KeylessAccess,
     ) -> Result<Self, CoingeckoError> {
         let config = mode.request_config()?;
         Ok(Self {
             client,
+            access,
             base_url: config.base_url,
             header: config.header,
             license_scope: config.license_scope,
@@ -348,7 +364,11 @@ impl CoingeckoClient {
         self.license_scope
     }
 
-    fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, CoingeckoError> {
+    fn get_json<T: serde::de::DeserializeOwned>(
+        &self,
+        operation: &'static str,
+        path: &str,
+    ) -> Result<T, CoingeckoError> {
         let url = self
             .base_url
             .join(path)
@@ -358,12 +378,8 @@ impl CoingeckoClient {
             Some((name, value)) => request.header(name.as_str(), value.as_str()),
             None => request,
         };
-        let response = request.send().map_err(|err| {
-            CoingeckoError::Transport(TransportFailure::from_reqwest_error(
-                TransportFailureStage::SendFailed,
-                &err,
-            ))
-        })?;
+        let send = || self.send(operation, request);
+        let response = self.dispatch(&KEYLESS_SCHEDULE, send)?;
         let status = response.status();
         let error_headers = (!status.is_success()).then(|| response.headers().clone());
         let body = response.text().map_err(|err| {
@@ -382,12 +398,76 @@ impl CoingeckoClient {
             ));
         }
 
-        serde_json::from_str(&body).map_err(|err| CoingeckoError::Decode(err.to_string()))
+        serde_json::from_str(&body)
+            .map_err(|err| CoingeckoError::Decode(format!("{:?}", err.classify())))
+    }
+
+    fn dispatch<T>(
+        &self,
+        schedule: &std::sync::Mutex<super::pacing::KeylessSchedule>,
+        send: impl FnOnce() -> Result<T, CoingeckoError>,
+    ) -> Result<T, CoingeckoError> {
+        if self.header.is_some() {
+            return send();
+        }
+        let conn = self.access.cooldown_db()?;
+        self.access.dispatch(schedule, conn.as_ref(), send)
+    }
+
+    fn send(
+        &self,
+        operation: &'static str,
+        request: crate::traces::client::TracedBlockingRequestBuilder<'_>,
+    ) -> Result<crate::traces::client::TracedBlockingResponse, CoingeckoError> {
+        let started = Instant::now();
+        let response = request.send().map_err(|err| {
+            let failure = TransportFailure::from_reqwest_error(
+                TransportFailureStage::SendFailed,
+                &err.without_url(),
+            );
+            dioxus::logger::tracing::debug!(
+                provider = "coingecko",
+                operation,
+                duration_ms = started.elapsed().as_millis(),
+                failure_kind = failure.kind_label(),
+                "provider request failed"
+            );
+            CoingeckoError::Transport(failure)
+        })?;
+        let status = response.status();
+        let http_status = status.as_u16();
+        let now = jiff::Timestamp::now();
+        let header = response
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok());
+        if self.header.is_none()
+            && let Some((retry_at, delay_source)) =
+                CoingeckoError::keyless_cooldown(http_status, header, now)
+        {
+            dioxus::logger::tracing::warn!(
+                provider = "coingecko",
+                operation,
+                http_status,
+                delay_source,
+                delay_seconds = retry_at - now.as_second(),
+                "keyless provider cooldown"
+            );
+            return Err(CoingeckoError::ProviderCooldown { retry_at });
+        }
+        dioxus::logger::tracing::debug!(
+            provider = "coingecko",
+            operation,
+            http_status,
+            duration_ms = started.elapsed().as_millis(),
+            "provider response"
+        );
+        Ok(response)
     }
 
     /// GET /coins/{id} with lean detail flags.
     pub(crate) fn coin_detail(&self, id: &str) -> Result<CoingeckoCoinDetail, CoingeckoError> {
-        self.get_json(&coin_detail_path(id))
+        self.get_json("detail", &coin_detail_path(id))
     }
 
     /// GET /coins/list for the public CoinGecko discovery catalog.
@@ -395,7 +475,7 @@ impl CoingeckoClient {
         &self,
         include_platform: bool,
     ) -> Result<Vec<CoingeckoListCoin>, CoingeckoError> {
-        self.get_json(&coins_list_path(include_platform))
+        self.get_json("catalog", &coins_list_path(include_platform))
     }
 
     /// GET /simple/price for the given ids in `vs_currency` (already lowercased).
@@ -404,7 +484,7 @@ impl CoingeckoClient {
         ids: &[&str],
         vs_currency: &str,
     ) -> Result<SimplePriceResponse, CoingeckoError> {
-        self.get_json(&simple_price_path(ids, vs_currency))
+        self.get_json("current_price", &simple_price_path(ids, vs_currency))
     }
 
     /// GET /coins/{id}/market_chart/range for historical market prices.
@@ -415,17 +495,16 @@ impl CoingeckoClient {
         from_unix_seconds: i64,
         to_unix_seconds: i64,
     ) -> Result<CoingeckoMarketChartRangeResponse, CoingeckoError> {
-        self.get_json(&market_chart_range_path(
-            id,
-            vs_currency,
-            from_unix_seconds,
-            to_unix_seconds,
-        ))
+        self.get_json(
+            "history",
+            &market_chart_range_path(id, vs_currency, from_unix_seconds, to_unix_seconds),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::pacing::KeylessSchedule;
     use super::*;
     use crate::integrations::coingecko::CoinGeckoCredentialMode;
     use crate::models::SimpleApiKey;
@@ -433,6 +512,79 @@ mod tests {
     use crate::traces::client::IntegrationLabel;
     use rust_decimal::Decimal;
     use std::str::FromStr;
+
+    #[test]
+    fn keyless_schedule_respects_spacing_and_existing_cooldown() {
+        use std::time::{Duration, Instant};
+        let mut schedule = KeylessSchedule::default();
+        let start = Instant::now();
+        assert_eq!(schedule.wait_time(start, 100, 0).unwrap(), Duration::ZERO);
+        schedule.record_dispatch(start);
+        assert_eq!(
+            schedule
+                .wait_time(start + Duration::from_secs(4), 104, 0)
+                .unwrap(),
+            Duration::from_secs(8)
+        );
+        assert!(matches!(
+            schedule.wait_time(start + Duration::from_secs(12), 112, 160),
+            Err(CoingeckoError::Cooldown { retry_at: 160 })
+        ));
+        schedule.retry_at = 200;
+        assert!(matches!(
+            schedule.wait_time(start + Duration::from_secs(60), 160, 0),
+            Err(CoingeckoError::Cooldown { retry_at: 200 })
+        ));
+        assert_eq!(
+            schedule
+                .wait_time(start + Duration::from_secs(100), 200, 0)
+                .unwrap(),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn paid_credentials_bypass_another_clients_public_cooldown() {
+        let make_client = || {
+            TracedBlockingClient::instance_builder(IntegrationLabel::new("coingecko"))
+                .build()
+                .unwrap()
+        };
+        let url = Url::parse(PUBLIC_BASE_URL).unwrap();
+        let public = CoingeckoClient::new(make_client(), url.clone(), None);
+        let other = CoingeckoClient::new(make_client(), url, None);
+        let paid = CoingeckoClient::from_credential_mode(
+            make_client(),
+            CoinGeckoCredentialMode::Pro {
+                api_key: SimpleApiKey::new("test-key".into()).unwrap(),
+            },
+            KeylessAccess::ExplicitLookup,
+        )
+        .unwrap();
+        let schedule = std::sync::Mutex::new(KeylessSchedule::default());
+        let retry_at = jiff::Timestamp::now().as_second() + 900;
+        let limited = public.dispatch::<()>(&schedule, || {
+            Err(CoingeckoError::ProviderCooldown { retry_at })
+        });
+        assert!(matches!(
+            limited,
+            Err(CoingeckoError::ProviderCooldown { .. })
+        ));
+        assert!(
+            matches!(other.dispatch::<()>(&schedule, || panic!("request sent during cooldown")), Err(CoingeckoError::Cooldown { retry_at: deadline }) if deadline == retry_at)
+        );
+        assert_eq!(paid.dispatch(&schedule, || Ok(7)).unwrap(), 7);
+    }
+
+    #[test]
+    fn provider_error_display_omits_private_response_fields() {
+        let error = CoingeckoError::from_http_response(
+            403,
+            reqwest::header::HeaderMap::new(),
+            "private-body".into(),
+        );
+        assert_eq!(error.to_string(), "CoinGecko returned HTTP 403");
+    }
 
     #[test]
     fn both_history_limit_envelopes_preserve_the_provider_error() {
@@ -445,17 +597,21 @@ mod tests {
         for body in [serde_json::json!({"error": direct}), direct] {
             let err = CoingeckoError::from_http_response(401, Default::default(), body.to_string());
             assert!(err.is_history_limit(), "{err:?}");
-            let midnight = chrono::NaiveDate::from_ymd_opt(2026, 11, 10)
+            let midnight = jiff::civil::Date::new(2026, 11, 10)
                 .unwrap()
-                .and_time(chrono::NaiveTime::MIN)
-                .and_utc();
+                .at(0, 0, 0, 0)
+                .to_zoned(jiff::tz::TimeZone::UTC)
+                .unwrap()
+                .timestamp();
             assert_eq!(
                 err.public_history_unavailable_through(midnight),
-                chrono::NaiveDate::from_ymd_opt(2025, 11, 9)
+                jiff::civil::Date::new(2025, 11, 9).ok()
             );
             assert_eq!(
-                err.public_history_unavailable_through(midnight + chrono::Duration::hours(1)),
-                chrono::NaiveDate::from_ymd_opt(2025, 11, 10)
+                err.public_history_unavailable_through(
+                    midnight + jiff::SignedDuration::from_hours(1)
+                ),
+                jiff::civil::Date::new(2025, 11, 10).ok()
             );
             assert!(
                 matches!(err, CoingeckoError::Api { status_code: 401, error_message, .. }
@@ -465,35 +621,60 @@ mod tests {
     }
 
     #[test]
+    fn keyless_cooldown_logs_only_the_delay_actually_selected() {
+        let now = jiff::Timestamp::new(1_800_000_000, 0).unwrap();
+        let cooldown = |status, value| CoingeckoError::keyless_cooldown(status, value, now);
+        for invalid in [None, Some("private-provider-value")] {
+            assert_eq!(
+                cooldown(429, invalid),
+                Some((now.as_second() + 900, "fallback"))
+            );
+            assert_eq!(cooldown(503, invalid), None);
+        }
+        for status in [429, 503] {
+            assert_eq!(
+                cooldown(status, Some("60")),
+                Some((now.as_second() + 60, "retry_after"))
+            );
+            let date = (now + jiff::SignedDuration::from_secs(20))
+                .strftime("%a, %d %b %Y %T +0000")
+                .to_string();
+            assert_eq!(
+                CoingeckoError::keyless_cooldown(status, Some(&date), now),
+                Some((now.as_second() + 20, "retry_after"))
+            );
+        }
+        assert_eq!(cooldown(200, Some("60")), None);
+    }
+
+    #[test]
     fn numeric_retry_after_rounds_fractional_receipt_up_to_the_next_dispatch_second() {
-        let now = chrono::DateTime::from_timestamp(1_800_000_000, 836_658_000).expect("time");
+        let now = jiff::Timestamp::new(1_800_000_000, 836_658_000).expect("time");
         let limited = CoingeckoError::UnexpectedResponse {
             status_code: 429,
-            headers: vec![("Retry-After".into(), "60".into())],
-            body: String::new(),
+            retry_after: Some("60".into()),
         };
-        assert_eq!(limited.history_retry_at(now), Some(1_800_000_061));
+        assert_eq!(limited.explicit_history_retry_at(now), Some(1_800_000_061));
     }
 
     #[test]
     fn history_retry_after_is_capped_at_one_day() {
-        let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("time");
+        let now = jiff::Timestamp::new(1_800_000_000, 0).expect("time");
         let limited = |value: &str| CoingeckoError::UnexpectedResponse {
             status_code: 429,
-            headers: vec![("Retry-After".into(), value.into())],
-            body: String::new(),
+            retry_after: Some(value.into()),
         };
         assert_eq!(
-            limited("31536000").history_retry_at(now),
-            Some(now.timestamp() + MAX_HISTORY_RETRY_SECS)
+            limited("31536000").explicit_history_retry_at(now),
+            Some(now.as_second() + MAX_HISTORY_RETRY_SECS)
         );
         assert_eq!(
-            limited("Fri, 01 Jan 2100 00:00:00 GMT").history_retry_at(now),
-            Some(now.timestamp() + MAX_HISTORY_RETRY_SECS)
+            limited("Fri, 01 Jan 2100 00:00:00 GMT").explicit_history_retry_at(now),
+            Some(now.as_second() + MAX_HISTORY_RETRY_SECS)
         );
         assert_eq!(
-            limited("120").history_retry_at(now),
-            Some(now.timestamp() + 120)
+            limited("120").explicit_history_retry_at(now),
+            Some(now.as_second() + 120)
         );
     }
 
@@ -554,8 +735,7 @@ mod tests {
         };
         let unexpected_error = CoingeckoError::UnexpectedResponse {
             status_code: 429,
-            headers: Vec::new(),
-            body: "too many requests".to_string(),
+            retry_after: None,
         };
 
         assert!(api_error.is_rate_limited());
@@ -639,6 +819,7 @@ mod tests {
         let credential_client = CoingeckoClient::from_credential_mode(
             traced_client,
             CoinGeckoCredentialMode::PublicKeyless,
+            KeylessAccess::SharedHistory,
         )
         .expect("credential client");
         assert_eq!(credential_client.license_scope(), "public_keyless");

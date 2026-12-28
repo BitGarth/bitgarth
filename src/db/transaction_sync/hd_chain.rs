@@ -6,7 +6,7 @@ use super::types::*;
 use crate::models::{UserId, parse_datetime};
 use crate::transactions::ChainTipHeight;
 use crate::wallets::DigitalAssetAccountId;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use ulid::Ulid;
 
@@ -318,10 +318,10 @@ pub(crate) fn upsert_hd_account_chain_sync_state(
     account_id: DigitalAssetAccountId,
     derivation_change: u32,
     frontier_state: &HdAccountChainSyncState,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
-        let now_raw = now.to_rfc3339();
+        let now_raw = crate::timestamps::rfc3339(now);
         conn.execute(
             "INSERT INTO hd_account_chain_sync_state
              (id, account_id, derivation_change, frontier_phase, next_index_to_scan, consecutive_unused, active_rescan_from_index, created_at, updated_at)
@@ -380,7 +380,7 @@ pub(crate) fn complete_hd_account_discovery(
     external_last_index: Option<u32>,
     internal_last_index: Option<u32>,
     completed_tip: ChainTipHeight,
-    completed_at: DateTime<Utc>,
+    completed_at: Timestamp,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
         let transaction = conn.transaction().map_err(|err| {
@@ -406,7 +406,7 @@ pub(in crate::db) fn complete_hd_account_discovery_conn(
     external_last_index: Option<u32>,
     internal_last_index: Option<u32>,
     completed_tip: ChainTipHeight,
-    completed_at: DateTime<Utc>,
+    completed_at: Timestamp,
 ) -> Result<(), DbError> {
     let remaining_frontiers: i64 = conn
         .query_row(
@@ -435,7 +435,7 @@ pub(in crate::db) fn complete_hd_account_discovery_conn(
              WHERE account_id = ?5",
             params![
                 completed_tip.value(),
-                completed_at.to_rfc3339(),
+                crate::timestamps::rfc3339(completed_at),
                 external_last_index.map(i64::from),
                 internal_last_index.map(i64::from),
                 account_id.to_string(),

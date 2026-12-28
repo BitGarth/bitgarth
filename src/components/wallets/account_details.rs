@@ -4,8 +4,8 @@ use super::super::{
 };
 use super::helpers::{
     CopyFeedback, TxCountDisplay, WalletMoveOption, address_explorer_url, addresses_total_pages,
-    format_sync_relative_time, logical_account_count_label, move_wallet_error_message,
-    sync_status_error_message, transaction_count_display, use_copy_feedback,
+    logical_account_count_label, move_wallet_error_message, sync_status_error_message,
+    synced_label, transaction_count_display, use_copy_feedback,
 };
 use super::sync_state::AccountSyncNowSignal;
 use crate::backend::AccountTransactionCountsView;
@@ -451,10 +451,11 @@ pub(super) fn AccountAddressTableRow(
 #[component]
 fn AddressSyncStatusCell(
     status: AccountAddressSyncStatus,
-    last_completed_at: Option<chrono::DateTime<chrono::Utc>>,
+    last_completed_at: Option<jiff::Timestamp>,
     last_error: Option<crate::transactions::SyncErrorMessage>,
-    now: Option<chrono::DateTime<chrono::Utc>>,
+    now: Option<jiff::Timestamp>,
 ) -> Element {
+    let settings = use_context::<SettingsState>();
     match status {
         AccountAddressSyncStatus::NotSynced => rsx! {
             div { class: "address-sync-cell",
@@ -469,13 +470,12 @@ fn AddressSyncStatusCell(
             }
         },
         AccountAddressSyncStatus::Synced => {
-            let text = match (last_completed_at, now) {
-                (Some(ts), Some(now_utc)) => {
-                    format!("Synced {}", format_sync_relative_time(now_utc, ts))
-                }
-                (Some(ts), None) => format!("Synced {}", ts.format("%Y-%m-%d")),
-                _ => "Synced".to_string(),
-            };
+            let text = synced_label(
+                last_completed_at,
+                now,
+                (settings.timezone)(),
+                (settings.date_time_format)(),
+            );
             rsx! {
                 div { class: "address-sync-cell",
                     span { class: "sync-dot sync-dot-success" }

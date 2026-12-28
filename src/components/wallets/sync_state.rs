@@ -4,20 +4,20 @@ use crate::transactions::{
     SyncErrorMessage, SyncIntegrationId, TransactionCount, TransactionSyncEvent,
     TransactionSyncEventType, derive_account_sync_result,
 };
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Deserialize;
 use std::collections::HashMap;
 
 pub(crate) type AccountSyncStateMap =
     HashMap<crate::wallets::DigitalAssetAccountId, AccountSyncLiveState>;
 pub(crate) type AccountSyncStateSignal = dioxus::prelude::Signal<AccountSyncStateMap>;
-pub(super) type AccountSyncNowSignal = dioxus::prelude::Signal<Option<DateTime<Utc>>>;
+pub(super) type AccountSyncNowSignal = dioxus::prelude::Signal<Option<Timestamp>>;
 pub(super) type GlobalSyncInProgressSignal = dioxus::prelude::Signal<bool>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SyncRunCompletion {
     pub(crate) run_id: Option<crate::transactions::TransactionSyncRunId>,
-    pub(crate) occurred_at: DateTime<Utc>,
+    pub(crate) occurred_at: Timestamp,
     pub(crate) failed: bool,
     pub(crate) new_tx_count: u32,
     pub(crate) updated_tx_count: u32,
@@ -40,7 +40,7 @@ impl AccountSyncLiveState {
     pub(crate) fn has_active_retry(&self) -> bool {
         self.integration_progress
             .values()
-            .any(|p| p.retry_after.is_some_and(|ra| ra > chrono::Utc::now()))
+            .any(|p| p.retry_after.is_some_and(|ra| ra > jiff::Timestamp::now()))
     }
 }
 
@@ -71,9 +71,9 @@ pub(super) struct IntegrationLiveProgress {
     pub(super) addresses_total: Option<AddressCount>,
     pub(super) is_first_sync: bool,
     pub(super) last_result: Option<IntegrationSyncTerminalResult>,
-    pub(super) last_completed_at: Option<DateTime<Utc>>,
+    pub(super) last_completed_at: Option<Timestamp>,
     pub(super) last_error: Option<SyncErrorMessage>,
-    pub(super) retry_after: Option<DateTime<Utc>>,
+    pub(super) retry_after: Option<Timestamp>,
 }
 
 impl IntegrationLiveProgress {
@@ -100,7 +100,7 @@ pub(super) enum SyncDisplayStatus {
     Blocked,
     Failing { streak: u32 },
     Retrying,
-    Synced { at: Option<DateTime<Utc>> },
+    Synced { at: Option<Timestamp> },
     NotSynced,
 }
 
@@ -263,7 +263,7 @@ fn integration_terminal_result_from_account_result(
 fn preserve_retry_after_from_previous_snapshot_merge(
     previous_progress: Option<&IntegrationLiveProgress>,
     snapshot_state: &AccountIntegrationSyncSnapshot,
-) -> Option<DateTime<Utc>> {
+) -> Option<Timestamp> {
     let previous_progress = previous_progress?;
     let retry_after = previous_progress.retry_after?;
     if snapshot_state.is_active {
@@ -356,7 +356,7 @@ fn apply_event_addresses_total(snapshot: &mut AccountSyncSnapshot, addresses_tot
 fn apply_successful_account_completion(
     snapshot: &mut AccountSyncSnapshot,
     live_progress: Option<&AccountSyncLiveProgress>,
-    occurred_at: DateTime<Utc>,
+    occurred_at: Timestamp,
 ) {
     snapshot.addresses_in_progress = AddressCount::zero();
 
@@ -684,9 +684,9 @@ mod tests {
     use super::*;
     use crate::transactions::AddressBackfillCursor;
 
-    fn parse_utc(timestamp: &str) -> DateTime<Utc> {
+    fn parse_utc(timestamp: &str) -> Timestamp {
         timestamp
-            .parse::<DateTime<Utc>>()
+            .parse::<Timestamp>()
             .unwrap_or_else(|err| panic!("invalid test timestamp {timestamp}: {err}"))
     }
 

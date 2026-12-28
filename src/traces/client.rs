@@ -9,8 +9,8 @@ use super::writer::{
 };
 use crate::models::UserId;
 use crate::project_paths::get_user_traces_dir;
-use chrono::Utc;
 use dioxus::logger::tracing;
+use jiff::Timestamp;
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -182,6 +182,10 @@ impl TransportFailure {
         Self::new(stage, message, kind)
     }
 
+    pub(crate) fn kind_label(&self) -> &'static str {
+        self.kind.as_str()
+    }
+
     pub(crate) fn persistence_message(&self) -> String {
         format!("{}: {}", self.stage.as_str(), self.message)
     }
@@ -343,8 +347,8 @@ fn record_trace(
     rsp_headers: Vec<(String, String)>,
     rsp_body: Option<Vec<u8>>,
     failure: Option<TraceFailureMetadata>,
-    req_timestamp: chrono::DateTime<Utc>,
-    rsp_timestamp: chrono::DateTime<Utc>,
+    req_timestamp: jiff::Timestamp,
+    rsp_timestamp: jiff::Timestamp,
 ) {
     let directory = match user_id {
         Some(id) => get_user_traces_dir(id),
@@ -385,7 +389,7 @@ struct RequestTraceSnapshot {
     url: String,
     headers: Vec<(String, String)>,
     body: Option<Vec<u8>>,
-    timestamp: chrono::DateTime<Utc>,
+    timestamp: jiff::Timestamp,
 }
 
 #[derive(Clone)]
@@ -394,7 +398,7 @@ struct ResponseTraceSnapshot {
     status_text: String,
     url: String,
     headers: Vec<(String, String)>,
-    timestamp: chrono::DateTime<Utc>,
+    timestamp: jiff::Timestamp,
 }
 
 fn record_trace_snapshot(
@@ -509,7 +513,7 @@ fn record_send_failure_trace(
         None,
         Some(failure),
         request.timestamp,
-        Utc::now(),
+        Timestamp::now(),
     );
 }
 
@@ -664,7 +668,7 @@ impl<'a> TracedAsyncRequestBuilder<'a> {
         }
 
         // Tracing enabled: capture metadata around the request
-        let req_timestamp = Utc::now();
+        let req_timestamp = Timestamp::now();
         let request_snapshot = RequestTraceSnapshot {
             method: self.method.to_string(),
             url: redact_url(&self.url, &self.client.redacted_query_params),
@@ -699,7 +703,7 @@ impl<'a> TracedAsyncRequestBuilder<'a> {
                 &collect_headers(response.headers()),
                 &self.client.redacted_headers,
             ),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
         };
 
         let rsp_body_bytes = match response.bytes().await {
@@ -981,7 +985,7 @@ impl<'a> TracedBlockingRequestBuilder<'a> {
         }
 
         // Tracing enabled: capture metadata around the request
-        let req_timestamp = Utc::now();
+        let req_timestamp = Timestamp::now();
         let request_snapshot = RequestTraceSnapshot {
             method: self.method.to_string(),
             url: redact_url(&self.url, &self.client.redacted_query_params),
@@ -1017,7 +1021,7 @@ impl<'a> TracedBlockingRequestBuilder<'a> {
                 &collect_headers(&response_headers),
                 &self.client.redacted_headers,
             ),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
         };
 
         let rsp_body_bytes = match response.bytes() {

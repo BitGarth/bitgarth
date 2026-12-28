@@ -8,8 +8,8 @@ use super::error::DbError;
 use super::sqlite_config::{SqliteAutoVacuumMode, configure_connection, load_auto_vacuum_mode};
 use crate::models::UserId;
 use crate::project_paths::{get_user_database_path, user_database_path_from_project_dir};
-use chrono::Utc;
 use dioxus::logger::tracing;
+use jiff::Timestamp;
 use once_cell::sync::{Lazy, OnceCell};
 use rusqlite::OpenFlags;
 use std::collections::{HashMap, HashSet};
@@ -796,7 +796,7 @@ fn open_user_connections(
         report.applied_migrations().len(),
     );
     ensure_required_user_schema(&write_conn)?;
-    crate::db::run_pending_user_data_repairs_conn(&mut write_conn, Utc::now())?;
+    crate::db::run_pending_user_data_repairs_conn(&mut write_conn, Timestamp::now())?;
     let repaired_legacy_mempool_heads =
         crate::db::raw_ingestion::repair_legacy_mempool_head_rebuild_contract(&mut write_conn)?;
     if repaired_legacy_mempool_heads > 0 {
@@ -1107,7 +1107,7 @@ mod tests {
     #[test]
     fn admission_repair_recovers_before_and_after_data_commit_on_reopen() {
         let _runtime = crate::db::acquire_test_runtime().expect("test runtime should initialize");
-        let now = Utc::now();
+        let now = Timestamp::now();
         for already_backfilled in [false, true] {
             let user_id = UserId::new();
             initialize_user_db_for_test(user_id).expect("user database should initialize");
@@ -1120,7 +1120,7 @@ mod tests {
                 conn.execute(
                     "INSERT INTO wallets (id, label, label_key, identity_source, created_at, updated_at)
                      VALUES (?1, 'Repair Wallet', 'repair wallet', 'user_provided', ?2, ?2)",
-                    rusqlite::params![wallet_id.to_string(), now.to_rfc3339()],
+                    rusqlite::params![wallet_id.to_string(), crate::timestamps::rfc3339(now)],
                 ).map_err(|err| DbError::new(err.to_string()))?;
                 for (id, label, created_at) in [
                     (native_older, "Older", "2026-04-01T00:00:00Z"),
@@ -1263,12 +1263,12 @@ mod tests {
             sqlcipher_compatibility: envelope.sqlcipher_compatibility().unwrap(),
         };
         initialize_user_db(user_id, open_mode.clone()).expect("user database should initialize");
-        let now = Utc::now();
+        let now = Timestamp::now();
         let revoked_id = CapabilityId::from_bytes([83_u8; 32]);
         let expired_id = CapabilityId::from_bytes([84_u8; 32]);
         for (capability_id, expires_at) in [
             (revoked_id, None),
-            (expired_id, Some(now - chrono::Duration::minutes(1))),
+            (expired_id, Some(now - jiff::SignedDuration::from_mins(1))),
         ] {
             crate::db::insert_active_client_capability(&ClientCapabilityRecord {
                 capability_id,
@@ -1278,7 +1278,7 @@ mod tests {
                 wrap_nonce: Some(vec![4_u8; 12]),
                 permission: ClientPermission::BalancesRead,
                 permission_cap: None,
-                created_at: now - chrono::Duration::minutes(2),
+                created_at: now - jiff::SignedDuration::from_mins(2),
                 expires_at,
                 last_used_at: None,
                 revoked_at: None,

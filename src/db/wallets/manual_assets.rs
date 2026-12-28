@@ -8,7 +8,7 @@ use crate::wallets::{
     ValidatedCoinGeckoManualAssetSnapshot, ValidatedManualAssetUnitCode, WalletAccountId, WalletId,
     generate_unique_custom_account_label,
 };
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 
 struct ManualAssetAccountSnapshot {
@@ -35,7 +35,7 @@ pub(crate) struct AddManualAssetAccountDbResult {
 pub(crate) fn add_manual_asset_account(
     user_id: crate::models::UserId,
     request: ValidatedAddManualAssetAccountRequest,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<AddManualAssetAccountDbResult, DbError> {
     with_user_db_mut(user_id, |conn| {
         let tx = conn.transaction().map_err(|e| {
@@ -43,7 +43,7 @@ pub(crate) fn add_manual_asset_account(
                 "Failed to start manual asset account creation transaction: {e}"
             ))
         })?;
-        let timestamp = now.to_rfc3339();
+        let timestamp = crate::timestamps::rfc3339(now);
 
         let wallet_id = match request.wallet_id {
             Some(wallet_id) => {
@@ -212,7 +212,7 @@ mod tests {
         Label, ManualAssetDisplayScale, ValidatedCoinGeckoManualAssetPrecisionSource,
         WALLET_LABEL_MAX_LENGTH,
     };
-    use chrono::Utc;
+    use jiff::Timestamp;
 
     fn cardano_request(
         wallet_id: Option<WalletId>,
@@ -243,7 +243,7 @@ mod tests {
     fn add_manual_asset_account_inserts_manual_asset_table_row() {
         let user_id = unique_user_id();
         setup_test_user(user_id);
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         let response = add_manual_asset_account(
             user_id,
@@ -299,7 +299,7 @@ mod tests {
     fn add_manual_asset_account_inserts_synced_catalog_manual_row() {
         let user_id = unique_user_id();
         setup_test_user(user_id);
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         let response = add_manual_asset_account(
             user_id,
@@ -359,7 +359,7 @@ mod tests {
     fn add_manual_asset_account_inserts_coingecko_discovery_metadata() {
         let user_id = unique_user_id();
         setup_test_user(user_id);
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         let response = add_manual_asset_account(
             user_id,

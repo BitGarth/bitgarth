@@ -6,7 +6,7 @@ use super::{
 };
 use crate::db::error::DbError;
 use crate::models::CurrencyCode;
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use rusqlite::{Connection, params};
 
 /// Saved CoinGecko daily points for one asset/currency pair, ascending, one per
@@ -18,8 +18,8 @@ pub(crate) fn load_daily_price_history(
     conn: &Connection,
     asset_id: &str,
     quote_currency: CurrencyCode,
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
 ) -> Result<Vec<DailyPricePointRecord>, DbError> {
     let mut stmt = conn
         .prepare(
@@ -126,8 +126,8 @@ mod tests {
         }
     }
 
-    fn d(raw: &str) -> NaiveDate {
-        NaiveDate::parse_from_str(raw, "%Y-%m-%d").expect("date")
+    fn d(raw: &str) -> Date {
+        Date::strptime("%Y-%m-%d", raw).expect("date")
     }
 
     fn usd() -> CurrencyCode {

@@ -28,10 +28,10 @@ use crate::wallets::{
 #[cfg(feature = "server")]
 use axum_extra::extract::cookie::CookieJar;
 #[cfg(feature = "server")]
-use chrono::Utc;
-#[cfg(feature = "server")]
 use dioxus::logger::tracing;
 use dioxus::prelude::*;
+#[cfg(feature = "server")]
+use jiff::Timestamp;
 
 #[cfg(feature = "server")]
 use super::balance_projection::{
@@ -318,10 +318,10 @@ fn detail_error_to_wallet_error(
             "Enable price fetching or allow this one-time CoinGecko lookup.",
         ),
         DetailError::Database(err) => internal_error("manual_asset_discovery_detail", err),
-        DetailError::RateLimited { .. } => WalletError::too_many_requests(
-            "CoinGecko is rate-limiting requests. Wait a moment and try again.",
+        DetailError::RateLimited => WalletError::too_many_requests(
+            "CoinGecko lookup is temporarily limited. Wait a moment and try again.",
         ),
-        DetailError::Provider(message) => internal_error("manual_asset_discovery_detail", message),
+        DetailError::Provider(_) => WalletError::internal(),
     }
 }
 
@@ -385,7 +385,7 @@ pub(crate) async fn get_wallets_for_user(
     let custom_account_balances = load_manual_asset_current_balances_db(user_id)
         .map_err(|e: crate::db::DbError| internal_error("wallets", e))?;
     let entitlements =
-        crate::payments::entitlements::load_feature_entitlements(user_id, Utc::now())
+        crate::payments::entitlements::load_feature_entitlements(user_id, Timestamp::now())
             .map_err(|e| internal_error("wallets", e))?;
     let (classified_accounts, account_modes) =
         crate::db::account_limits::load_account_mode_snapshot_for_user(user_id, &entitlements)
@@ -537,9 +537,8 @@ pub(crate) async fn get_wallet_report_for_user(
     let user_timezone = timezone.into_user_timezone();
     let requested_from = from.map(ReportDateParam::into_naive_date);
     let requested_to = to.map(ReportDateParam::into_naive_date);
-    let now = Utc::now();
-    let timezone_for_today: chrono_tz::Tz = user_timezone.into();
-    let today = now.with_timezone(&timezone_for_today).date_naive();
+    let now = Timestamp::now();
+    let today = now.to_zoned(user_timezone.zone()).date();
     let range_plan = load_wallet_report_range_plan_db(
         user_id,
         wallet_id,
@@ -724,9 +723,8 @@ pub(crate) async fn get_holdings_report_for_user(
     let user_timezone = timezone.into_user_timezone();
     let requested_from = from.map(ReportDateParam::into_naive_date);
     let requested_to = to.map(ReportDateParam::into_naive_date);
-    let now = Utc::now();
-    let timezone_for_today: chrono_tz::Tz = user_timezone.into();
-    let today = now.with_timezone(&timezone_for_today).date_naive();
+    let now = Timestamp::now();
+    let today = now.to_zoned(user_timezone.zone()).date();
     let range_plan = load_holdings_report_range_plan_db(
         user_id,
         requested_from,
@@ -1150,7 +1148,7 @@ pub(crate) async fn get_wallet_by_fingerprint(
     let custom_account_balances = load_manual_asset_current_balances_db(user_id)
         .map_err(|e: crate::db::DbError| internal_error("wallets", e))?;
     let entitlements =
-        crate::payments::entitlements::load_feature_entitlements(user_id, Utc::now())
+        crate::payments::entitlements::load_feature_entitlements(user_id, Timestamp::now())
             .map_err(|e| internal_error("wallets", e))?;
     let (classified_accounts, account_modes) =
         crate::db::account_limits::load_account_mode_snapshot_for_user(user_id, &entitlements)
@@ -1228,8 +1226,8 @@ mod tests {
     use crate::services::price_overrides::{BoundaryKind, PriceSubject};
     use crate::wallets::WalletId;
 
-    fn date(year: i32, month: u32, day: u32) -> chrono::NaiveDate {
-        chrono::NaiveDate::from_ymd_opt(year, month, day).expect("valid date")
+    fn date(year: i16, month: i8, day: i8) -> jiff::civil::Date {
+        jiff::civil::Date::new(year, month, day).expect("valid date")
     }
 
     fn dec(value: &str) -> rust_decimal::Decimal {
@@ -1250,9 +1248,7 @@ mod tests {
 
     #[test]
     fn rate_limited_detail_maps_to_too_many_requests_not_internal() {
-        let err = detail_error_to_wallet_error(ManualAssetDiscoveryDetailError::RateLimited {
-            retry_after: None,
-        });
+        let err = detail_error_to_wallet_error(ManualAssetDiscoveryDetailError::RateLimited);
         assert_eq!(err.code, ApiErrorCode::TooManyRequests);
         assert!(!err.is_internal());
         assert!(err.message.to_lowercase().contains("coingecko"));
@@ -1260,9 +1256,7 @@ mod tests {
 
     #[test]
     fn provider_detail_error_stays_internal() {
-        let err = detail_error_to_wallet_error(ManualAssetDiscoveryDetailError::Provider(
-            "boom".to_string(),
-        ));
+        let err = detail_error_to_wallet_error(ManualAssetDiscoveryDetailError::Provider("boom"));
         assert!(err.is_internal());
     }
 

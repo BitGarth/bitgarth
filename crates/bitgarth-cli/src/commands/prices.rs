@@ -103,20 +103,19 @@ fn quote_currency(session: &Session, currency: Option<String>) -> Result<String,
 /// Accept `YYYY-MM-DD` or `YYYY-MM-DD HH:MM[:SS]` and produce the server's
 /// local timestamp format.
 fn local_timestamp(value: &str) -> Result<String, CliError> {
-    if let Ok(time) = chrono::DateTime::parse_from_rfc3339(value.trim()) {
-        return Ok(time.to_rfc3339());
+    if value.trim().parse::<jiff::Timestamp>().is_ok() {
+        return Ok(value.trim().to_owned());
     }
     let value = value.trim().replace('T', " ");
-    let parsed = chrono::NaiveDateTime::parse_from_str(&value, "%Y-%m-%d %H:%M:%S")
-        .or_else(|_| chrono::NaiveDateTime::parse_from_str(&value, "%Y-%m-%d %H:%M"))
+    let parsed = jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M:%S", &value)
+        .or_else(|_| jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M", &value))
         .or_else(|_| {
-            chrono::NaiveDate::parse_from_str(&value, "%Y-%m-%d")
-                .map(|date| date.and_time(chrono::NaiveTime::MIN))
+            jiff::civil::Date::strptime("%Y-%m-%d", &value).map(|date| date.at(0, 0, 0, 0))
         })
         .map_err(|_| {
             CliError::Usage("--at must look like 2026-01-31 or 2026-01-31 17:00".to_owned())
         })?;
-    Ok(parsed.format("%Y-%m-%dT%H:%M:%S").to_string())
+    Ok(parsed.strftime("%Y-%m-%dT%H:%M:%S").to_string())
 }
 
 fn history(history: &PriceHistory) {

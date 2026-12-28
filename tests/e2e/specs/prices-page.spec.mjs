@@ -108,6 +108,7 @@ test("prices page shows own prices always and CoinGecko prices only once syncing
     "CoinGecko prices are hidden while CoinGecko syncing is off.",
   );
   await expect(page.locator(".prices-table .prices-source-own")).toHaveText("Your price");
+  await expect(page.locator(".prices-table .prices-time")).toHaveText("12:00:00 AM UTC");
   await expect(page.locator(".prices-table")).not.toContainText("CoinGecko");
   await expect(page.getByRole("group", { name: "Source" })).toHaveCount(0);
 

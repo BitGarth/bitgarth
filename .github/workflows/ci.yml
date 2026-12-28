@@ -13,6 +13,42 @@ env:
   HLEDGER_LINUX_X64_SHA256: "c71ee88571ef2595ba11b84ba3e38f50fa930c85956a805155790f24ad318e15"
 
 jobs:
+  dioxus-installer:
+    name: Dioxus installer (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+            binary: dx
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            binary: dx.exe
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            binary: dx
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install into an empty Cargo home and check the locked version
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BINARY: ${{ matrix.binary }}
+        run: |
+          set -euo pipefail
+          CARGO_HOME="$(mktemp -d)"
+          export CARGO_HOME
+          bash scripts/release/install-dioxus.sh "$TARGET"
+          package_id="$(cargo pkgid --locked dioxus)"
+          installed="$("$CARGO_HOME/bin/$BINARY" --version)"
+          echo "$installed (expected ${package_id##*@})"
+          read -r name version _ <<< "$installed"
+          [[ "$name" == dioxus && "${version%$'\r'}" == "${package_id##*@}" ]]
+
   release-tools:
     name: Release tooling
     runs-on: ubuntu-24.04

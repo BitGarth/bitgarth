@@ -2,8 +2,8 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use bitcoin::Network as BitcoinNetwork;
 use bitcoin::bip32::{ChildNumber, DerivationPath as BitcoinDerivationPath, Xpriv, Xpub};
 use bitcoin::secp256k1::Secp256k1;
-use chrono::{Duration, Utc};
 use ed25519_dalek::{Signer, SigningKey};
+use jiff::{SignedDuration as Duration, Timestamp};
 use serde_json::{Value, json};
 use std::str::FromStr;
 use ulid::Ulid;
@@ -103,7 +103,7 @@ pub(crate) async fn activate_signed_full_report_entitlements(
 ) -> SignedEntitlementTestGuard {
     let key_guard = set_signing_public_key_override_for_test(TEST_PUBLIC_KEY_B64);
     let user_id = current_user_id(server).await;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let subject = crate::db::payments::load_or_create_payment_subject(user_id, now)
         .expect("payment subject should load");
     let claims = TokenClaims {
@@ -115,9 +115,9 @@ pub(crate) async fn activate_signed_full_report_entitlements(
         capability_set_id: Some("capset_premium_v1".to_string()),
         capability_schema_version: CAPABILITY_SCHEMA_VERSION_V3,
         capabilities: EntitlementCapabilities::v3_from_parts(50, 50000, true),
-        subscription_valid_until: now + Duration::days(365),
-        token_expires_at: now + Duration::days(7),
-        issued_at: now - Duration::minutes(1),
+        subscription_valid_until: now + Duration::from_hours(24 * 365),
+        token_expires_at: now + Duration::from_hours(24 * 7),
+        issued_at: now - Duration::from_mins(1),
     };
     let token = sign_test_token(&claims);
     let verified =

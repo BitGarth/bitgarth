@@ -372,7 +372,7 @@ fn duplicate_remote_login_revokes_new_key_and_preserves_saved_login() {
     let start = serde_json::json!({
         "pairing_id": CLIENT_KEY, "code": "1111-1111",
         "approval_url": "{origin}pair?code=1111-1111",
-        "expires_at": (chrono::Utc::now() + chrono::Duration::minutes(5)).to_rfc3339(),
+        "expires_at": (jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5)).to_string(),
     });
     let claim = serde_json::json!({"status":"active", "remote_user_id":"remote-user", "permissions":["full"]});
     let (origin, server) = serve(vec![

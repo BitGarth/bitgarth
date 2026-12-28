@@ -5,7 +5,7 @@ use crate::db::user_db::with_user_db_mut;
 use crate::db::wallet_accounts::query_wallet_account_label_keys_in_tx;
 use crate::models::UserId;
 use crate::wallets::{Label, LabelKey, WalletAccountId, WalletId};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::params;
 
 fn account_label_conflict_error() -> DbError {
@@ -70,7 +70,7 @@ pub(crate) fn update_wallet_label(
     user_id: UserId,
     wallet_id: WalletId,
     label: Label,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     let label_key = label.key();
     with_user_db_mut(user_id, |conn| {
@@ -79,7 +79,7 @@ pub(crate) fn update_wallet_label(
             params![
                 label.as_str(),
                 label_key.as_str(),
-                now.to_rfc3339(),
+                crate::timestamps::rfc3339(now),
                 wallet_id.to_string()
             ],
         )
@@ -92,7 +92,7 @@ pub(crate) fn update_account_label(
     user_id: UserId,
     account_id: impl Into<WalletAccountId>,
     label: Label,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     let account_id = account_id.into();
     with_user_db_mut(user_id, |conn| {
@@ -128,7 +128,7 @@ pub(crate) fn update_account_label(
                 params![
                     label.as_str(),
                     label_key.as_str(),
-                    now.to_rfc3339(),
+                    crate::timestamps::rfc3339(now),
                     account_id.to_string()
                 ],
             )

@@ -375,7 +375,7 @@ pub(super) fn account_transaction_view(
         block_time: transaction
             .block_time
             .as_ref()
-            .map(chrono::DateTime::to_rfc3339),
+            .map(|ts| crate::timestamps::rfc3339(*ts)),
     })
 }
 
@@ -384,7 +384,7 @@ pub(super) fn account_transaction_view(
 pub(super) struct RenderedAccountBalance {
     pub(super) asset_id: crate::wallets::SyncedAssetId,
     pub(super) network: crate::wallets::Network,
-    pub(super) linked_at: chrono::DateTime<chrono::Utc>,
+    pub(super) linked_at: jiff::Timestamp,
     pub(super) balance: AddressBalanceSummary,
     pub(super) balance_reliability: BalanceReliability,
 }

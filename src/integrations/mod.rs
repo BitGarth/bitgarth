@@ -21,7 +21,6 @@
 //! # What integrations must NOT depend on
 //!
 //! - App-layer types (`UserId`, `Network`, `EthAddress`, etc.)
-//! - Logging (`dioxus::logger::tracing`)
 //! - Global state or database access
 //!
 //! Integrations accept traced HTTP clients (`TracedBlockingClient` for
@@ -35,7 +34,10 @@
 //! - Owning sync-specific pagination, raw-ingestion coordination, and
 //!   normalization in `src/tasks/jobs/sync/integrations/*`
 //! - Converting integration errors to app-layer error types
-//! - Logging failures at the appropriate level
+//! - Reporting the outcome of a sync or other user operation
+//!
+//! HTTP clients emit per-request diagnostics at DEBUG. Log a provider cooldown
+//! where its duration is decided, following `agent-docs/http-integrations.md`.
 
 #[cfg(feature = "server")]
 pub(crate) mod coingecko;

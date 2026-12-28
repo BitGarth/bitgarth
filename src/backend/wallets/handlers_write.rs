@@ -37,10 +37,10 @@ use crate::wallets::{
 #[cfg(feature = "server")]
 use axum_extra::extract::cookie::CookieJar;
 #[cfg(feature = "server")]
-use chrono::Utc;
-#[cfg(feature = "server")]
 use dioxus::logger::tracing;
 use dioxus::prelude::*;
+#[cfg(feature = "server")]
+use jiff::Timestamp;
 
 #[cfg(feature = "server")]
 use super::helpers::{
@@ -186,7 +186,7 @@ pub(crate) async fn link_trezor_wallet(
         "wallets: link trezor authorized"
     );
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let entitlements = crate::payments::entitlements::load_feature_entitlements(user_id, now)
         .map_err(|e| internal_error("wallets", e))?;
     let result = link_trezor_wallet_db(user_id, validated, &entitlements, now)
@@ -261,7 +261,7 @@ pub(crate) async fn update_wallet_label_for_user(
             validation_error(errors)
         })?;
 
-    update_wallet_label_db(user_id, request.wallet_id, label, Utc::now())
+    update_wallet_label_db(user_id, request.wallet_id, label, Timestamp::now())
         .map_err(|e| map_wallet_db_error(e, "label"))
 }
 
@@ -301,7 +301,7 @@ pub(crate) async fn update_account_label_for_user(
             validation_error(errors)
         })?;
 
-    update_wallet_account_label_db(user_id, request.account_id, label, Utc::now())
+    update_wallet_account_label_db(user_id, request.account_id, label, Timestamp::now())
         .map_err(|e| map_wallet_db_error(e, "label"))
 }
 
@@ -367,7 +367,7 @@ pub(crate) async fn move_wallet_account_for_user(
         "wallets: move account authorized"
     );
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let destination_wallet_id = match validated.destination {
         ValidatedMoveDestination::ExistingWallet { wallet_id } => {
             move_account_to_wallet_db(user_id, validated.account_id, wallet_id, now)
@@ -646,7 +646,7 @@ pub(crate) async fn add_xpub_for_user(
     );
 
     let entitlements =
-        crate::payments::entitlements::load_feature_entitlements(user_id, Utc::now())
+        crate::payments::entitlements::load_feature_entitlements(user_id, Timestamp::now())
             .map_err(|e| internal_error("wallets", e))?;
     let result = add_xpub_wallet_db(
         user_id,
@@ -655,7 +655,7 @@ pub(crate) async fn add_xpub_for_user(
         validated.wallet_label.as_ref(),
         validated.account_label.as_ref(),
         &entitlements,
-        Utc::now(),
+        Timestamp::now(),
     )
     .map_err(|e| map_wallet_db_error(e, "wallet_label"))?;
     let created_account =
@@ -724,13 +724,14 @@ pub(crate) async fn add_manual_asset_account_for_user(
         "wallets: add manual asset account authorized"
     );
 
-    let result = add_manual_asset_account_db(user_id, validated, Utc::now()).map_err(|e| {
-        if e.to_string().contains("Wallet not found") {
-            not_found_error("Wallet not found")
-        } else {
-            map_wallet_db_error(e, "wallet_label")
-        }
-    })?;
+    let result =
+        add_manual_asset_account_db(user_id, validated, Timestamp::now()).map_err(|e| {
+            if e.to_string().contains("Wallet not found") {
+                not_found_error("Wallet not found")
+            } else {
+                map_wallet_db_error(e, "wallet_label")
+            }
+        })?;
 
     tracing::debug!(
         user_id = %user_id,
@@ -740,7 +741,7 @@ pub(crate) async fn add_manual_asset_account_for_user(
     );
 
     let entitlements =
-        crate::payments::entitlements::load_feature_entitlements(user_id, Utc::now())
+        crate::payments::entitlements::load_feature_entitlements(user_id, Timestamp::now())
             .map_err(|e| internal_error("wallets", e))?;
     let created_account =
         classify_created_account_for_user(user_id, result.account_id, &entitlements)?;
@@ -790,11 +791,11 @@ pub(crate) async fn add_ethereum_address_for_user(
         validated.wallet_id.as_ref(),
         validated.wallet_label.as_ref(),
         validated.account_label.as_ref(),
-        Utc::now(),
+        Timestamp::now(),
     )
     .map_err(|e| map_wallet_db_error(e, "wallet_label"))?;
     let entitlements =
-        crate::payments::entitlements::load_feature_entitlements(user_id, Utc::now())
+        crate::payments::entitlements::load_feature_entitlements(user_id, Timestamp::now())
             .map_err(|e| internal_error("wallets", e))?;
     let created_account =
         classify_created_account_for_user(user_id, result.account_id.into(), &entitlements)?;
@@ -864,11 +865,11 @@ pub(crate) async fn add_bitcoin_address_for_user(
         validated.wallet_id.as_ref(),
         validated.wallet_label.as_ref(),
         validated.account_label.as_ref(),
-        Utc::now(),
+        Timestamp::now(),
     )
     .map_err(|e| map_wallet_db_error(e, "wallet_label"))?;
     let entitlements =
-        crate::payments::entitlements::load_feature_entitlements(user_id, Utc::now())
+        crate::payments::entitlements::load_feature_entitlements(user_id, Timestamp::now())
             .map_err(|e| internal_error("wallets", e))?;
     let created_account =
         classify_created_account_for_user(user_id, result.account_id.into(), &entitlements)?;

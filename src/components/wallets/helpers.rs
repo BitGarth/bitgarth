@@ -11,24 +11,40 @@ use crate::wallets::{
     WALLET_LABEL_MAX_LENGTH, WalletId, validate_extended_pubkey_format,
 };
 use crate::{AuthState, BannerState};
-use chrono::{DateTime, Utc};
 use dioxus::prelude::*;
+use jiff::Timestamp;
 
-pub(super) fn format_sync_relative_time(now: DateTime<Utc>, timestamp: DateTime<Utc>) -> String {
-    let elapsed = now.signed_duration_since(timestamp);
-    if elapsed.num_seconds() < 60 {
-        return "just now".to_string();
+/// A short age for recent syncs. Older records already show their local timestamp.
+pub(super) fn format_sync_relative_time(now: Timestamp, timestamp: Timestamp) -> Option<String> {
+    let elapsed = now.duration_since(timestamp);
+    if elapsed.as_secs() < 60 {
+        return Some("just now".to_string());
     }
-    if elapsed.num_minutes() < 60 {
-        return format!("{}m ago", elapsed.num_minutes());
+    if elapsed.as_mins() < 60 {
+        return Some(format!("{}m ago", elapsed.as_mins()));
     }
-    if elapsed.num_hours() < 24 {
-        return format!("{}h ago", elapsed.num_hours());
+    if elapsed.as_hours() < 24 {
+        return Some(format!("{}h ago", elapsed.as_hours()));
     }
-    if elapsed.num_days() < 7 {
-        return format!("{}d ago", elapsed.num_days());
-    }
-    timestamp.format("%Y-%m-%d").to_string()
+    let days = elapsed.as_hours() / 24;
+    (days < 7).then(|| format!("{days}d ago"))
+}
+
+pub(super) fn synced_label(
+    at: Option<Timestamp>,
+    now: Option<Timestamp>,
+    timezone: crate::models::UserTimezone,
+    format: crate::models::DateTimeFormat,
+) -> String {
+    let Some(at) = at else {
+        return "Synced".to_string();
+    };
+    let when = now
+        .and_then(|now| format_sync_relative_time(now, at))
+        .unwrap_or_else(|| {
+            crate::components::format_date_for_display(timezone.local_date(at), format)
+        });
+    format!("Synced {when}")
 }
 
 pub(super) fn sync_status_error_message(
@@ -41,10 +57,6 @@ pub(super) fn sync_status_error_message(
     }
     let truncated: String = raw.chars().take(117).collect();
     format!("{truncated}...")
-}
-
-pub(super) fn format_sync_absolute_time(timestamp: DateTime<Utc>) -> String {
-    timestamp.format("%Y-%m-%d %H:%M UTC").to_string()
 }
 
 pub(super) fn sync_result_word(
@@ -802,7 +814,7 @@ mod tests {
     use crate::components::wallets::truncate_reference;
     #[cfg(any(target_arch = "wasm32", feature = "desktop"))]
     use crate::wallets::AccountIndex;
-    use chrono::DateTime;
+    use jiff::Timestamp;
 
     #[test]
     fn truncate_reference_shortens_long_values() {
@@ -915,18 +927,27 @@ mod tests {
         }
     }
 
-    fn parse_utc(timestamp: &str) -> DateTime<Utc> {
+    fn parse_utc(timestamp: &str) -> Timestamp {
         timestamp
-            .parse::<DateTime<Utc>>()
+            .parse::<Timestamp>()
             .unwrap_or_else(|err| panic!("invalid test timestamp {timestamp}: {err}"))
     }
 
     #[test]
-    fn format_sync_absolute_time_is_compact_utc() {
-        assert_eq!(
-            format_sync_absolute_time(parse_utc("2026-07-03T09:12:00Z")),
-            "2026-07-03 09:12 UTC"
-        );
+    fn old_sync_and_initial_render_use_local_calendar_date() {
+        let at = parse_utc("2026-07-03T23:12:00Z");
+        let timezone = "Asia/Tokyo".parse().unwrap();
+        for now in [None, Some(parse_utc("2026-07-10T23:12:00Z"))] {
+            assert_eq!(
+                synced_label(
+                    Some(at),
+                    now,
+                    timezone,
+                    crate::models::DateTimeFormat::DayMonthYear24
+                ),
+                "Synced 04/07/2026"
+            );
+        }
     }
 
     #[test]
@@ -1138,24 +1159,24 @@ mod tests {
     fn format_sync_relative_time_matches_expected_ranges() {
         let now = parse_utc("2026-03-01T22:00:00Z");
         assert_eq!(
-            format_sync_relative_time(now, parse_utc("2026-03-01T21:59:31Z")),
-            "just now"
+            format_sync_relative_time(now, parse_utc("2026-03-01T21:59:31Z")).as_deref(),
+            Some("just now")
         );
         assert_eq!(
-            format_sync_relative_time(now, parse_utc("2026-03-01T21:30:00Z")),
-            "30m ago"
+            format_sync_relative_time(now, parse_utc("2026-03-01T21:30:00Z")).as_deref(),
+            Some("30m ago")
         );
         assert_eq!(
-            format_sync_relative_time(now, parse_utc("2026-03-01T20:00:00Z")),
-            "2h ago"
+            format_sync_relative_time(now, parse_utc("2026-03-01T20:00:00Z")).as_deref(),
+            Some("2h ago")
         );
         assert_eq!(
-            format_sync_relative_time(now, parse_utc("2026-02-28T22:00:00Z")),
-            "1d ago"
+            format_sync_relative_time(now, parse_utc("2026-02-28T22:00:00Z")).as_deref(),
+            Some("1d ago")
         );
         assert_eq!(
-            format_sync_relative_time(now, parse_utc("2026-02-20T22:00:00Z")),
-            "2026-02-20"
+            format_sync_relative_time(now, parse_utc("2026-02-20T22:00:00Z")).as_deref(),
+            None
         );
     }
 

@@ -5,7 +5,7 @@ use crate::asset_capabilities::{
 use crate::db::load_chain_tip_state;
 use crate::transactions::ChainTipHeight;
 use crate::wallets::{Network, SyncedAssetId};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -30,7 +30,7 @@ impl ChainTipCache {
         asset_id: SyncedAssetId,
         network: Network,
         now: Instant,
-        now_utc: DateTime<Utc>,
+        now_utc: Timestamp,
         mut fetch_fn: F,
     ) -> Result<ChainTipHeight, UserTransactionMonitorError>
     where
@@ -48,8 +48,8 @@ impl ChainTipCache {
             && let Some(saved_tip) = load_chain_tip_state(asset_id, network)?
         {
             let ttl = chain_tip_cache_ttl_for(asset_id);
-            let age = now_utc.signed_duration_since(saved_tip.updated_at);
-            if let Ok(age_std) = age.to_std()
+            let age = now_utc.duration_since(saved_tip.updated_at);
+            if let Ok(age_std) = std::time::Duration::try_from(age)
                 && age_std <= ttl
             {
                 self.tips.insert(
@@ -116,7 +116,7 @@ mod tests {
 
         let mut cache = ChainTipCache::default();
         let now = Instant::now();
-        let now_utc = Utc::now();
+        let now_utc = Timestamp::now();
         let provider_tip = ChainTipHeight::try_new(900_001).expect("tip should parse");
         let mut provider_calls = 0_u32;
         let first = cache

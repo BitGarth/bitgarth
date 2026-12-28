@@ -16,7 +16,7 @@ use crate::wallets::{
     ValidatedLinkTrezorRequest, ValidatedMasterFingerprint, WALLET_LABEL_MAX_LENGTH,
     WalletAccessorId, WalletId, generate_unique_account_label, hash_device_id,
 };
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use std::str::FromStr;
 
@@ -32,9 +32,9 @@ fn attach_master_fingerprint_to_wallet_in_tx(
     tx: &rusqlite::Transaction<'_>,
     wallet_id: WalletId,
     master_fingerprint: &ValidatedMasterFingerprint,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), LinkTrezorDbError> {
-    let timestamp = now.to_rfc3339();
+    let timestamp = crate::timestamps::rfc3339(now);
     let rows_updated = tx
         .execute(
             "UPDATE wallets
@@ -69,7 +69,7 @@ pub(crate) fn link_trezor_wallet(
     user_id: crate::models::UserId,
     request: ValidatedLinkTrezorRequest,
     entitlements: &FeatureEntitlements,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<LinkTrezorDbResult, LinkTrezorDbError> {
     with_user_db_mut(user_id, |conn| {
         let tx = conn.transaction().map_err(|e| {
@@ -139,7 +139,7 @@ pub(crate) fn link_trezor_wallet(
                 }
                 None => {
                     let new_id = WalletId::new();
-                    let timestamp = now.to_rfc3339();
+                    let timestamp = crate::timestamps::rfc3339(now);
 
                     let wallet_label_key = request.wallet_label.key();
                     tx.execute(
@@ -235,7 +235,7 @@ pub(crate) fn link_trezor_wallet(
         let mut skipped_account_indexes = Vec::new();
 
         for account in request.accounts {
-            let timestamp = now.to_rfc3339();
+            let timestamp = crate::timestamps::rfc3339(now);
             let existing_hd_key = tx
                 .query_row(
                     "SELECT id FROM digital_asset_account_hd_keys \
@@ -368,7 +368,7 @@ pub(super) fn find_or_create_trezor_accessor(
     wallet_id: WalletId,
     device_id_hash: Option<&str>,
     accessor_label: Option<Label>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<WalletAccessorId, DbError> {
     let existing_id = tx
         .query_row(
@@ -392,7 +392,7 @@ pub(super) fn find_or_create_trezor_accessor(
                     "UPDATE wallet_accessors SET accessor_label = ?1, updated_at = ?2 WHERE id = ?3",
                     params![
                         label.as_str(),
-                        now.to_rfc3339(),
+                        crate::timestamps::rfc3339(now),
                         accessor_id.to_string(),
                     ],
                 )
@@ -403,7 +403,7 @@ pub(super) fn find_or_create_trezor_accessor(
         }
         None => {
             let accessor_id = WalletAccessorId::new();
-            let timestamp = now.to_rfc3339();
+            let timestamp = crate::timestamps::rfc3339(now);
             let accessor_label_value = accessor_label
                 .as_ref()
                 .map(|label| label.as_str().to_string());

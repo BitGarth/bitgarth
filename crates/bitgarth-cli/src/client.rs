@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use reqwest::blocking::Response;
 use reqwest::header::{AUTHORIZATION, HeaderValue, RETRY_AFTER};
 use reqwest::{Method, StatusCode};
@@ -150,7 +150,7 @@ impl BitGarthClient {
             .header(AUTHORIZATION, header)
             .send()
             .map_err(|_| ClientError::Transport(self.origin.url().to_string()))?;
-        let retry_after = parse_retry_after(response.headers().get(RETRY_AFTER), Utc::now());
+        let retry_after = parse_retry_after(response.headers().get(RETRY_AFTER), Timestamp::now());
         let status = response.status();
         let claim: PairingClaimResponse =
             decode_success(response, PAIRING_BODY_LIMIT, self.origin.url())?;
@@ -250,7 +250,7 @@ pub(crate) struct PairingStartResponse {
 }
 
 impl PairingStartResponse {
-    pub(crate) fn validate(&self, expected: &Url) -> Result<(DateTime<Utc>, Url), ClientError> {
+    pub(crate) fn validate(&self, expected: &Url) -> Result<(Timestamp, Url), ClientError> {
         let pairing_id = URL_SAFE_NO_PAD
             .decode(&self.pairing_id)
             .map_err(|_| ClientError::InvalidResponse("invalid pairing ID"))?;
@@ -265,8 +265,9 @@ impl PairingStartResponse {
         if !valid_code {
             return Err(ClientError::InvalidResponse("invalid pairing code"));
         }
-        let expires_at = DateTime::parse_from_rfc3339(&self.expires_at)
-            .map(|value| value.with_timezone(&Utc))
+        let expires_at = self
+            .expires_at
+            .parse::<Timestamp>()
             .map_err(|_| ClientError::InvalidResponse("invalid pairing expiry"))?;
 
         let approval = Url::parse(&self.approval_url)
@@ -392,17 +393,18 @@ fn read_limited(
     Ok(bytes)
 }
 
-fn parse_retry_after(value: Option<&HeaderValue>, now: DateTime<Utc>) -> Duration {
+fn parse_retry_after(value: Option<&HeaderValue>, now: Timestamp) -> Duration {
     let Some(value) = value.and_then(|value| value.to_str().ok()) else {
         return MINIMUM_POLL_DELAY;
     };
     if let Ok(seconds) = value.parse::<u64>() {
         return Duration::from_secs(seconds);
     }
-    DateTime::parse_from_rfc2822(value)
+    jiff::fmt::rfc2822::DateTimeParser::new()
+        .parse_timestamp(value)
         .ok()
         .and_then(|date| {
-            let seconds = (date.with_timezone(&Utc) - now).num_seconds();
+            let seconds = date.duration_since(now).as_secs();
             u64::try_from(seconds).ok()
         })
         .map(Duration::from_secs)
@@ -468,6 +470,10 @@ impl fmt::Display for ClientError {
                 public,
             } => match public {
                 Some(public) => formatter.write_str(&public.message),
+                None if status.is_redirection() => write!(
+                    formatter,
+                    "{origin} redirected the request (HTTP {status}), usually to a sign-in page. If a reverse proxy such as Umbrel's sits in front of BitGarth, let requests to /api/ through without its sign-in."
+                ),
                 None => write!(formatter, "request to {origin} failed with HTTP {status}"),
             },
             Self::PairingUnsupported(origin) => {
@@ -655,12 +661,11 @@ mod tests {
     fn retry_after_never_accelerates_polling() {
         let short = reqwest::header::HeaderValue::from_static("1");
         assert_eq!(
-            parse_retry_after(Some(&short), chrono::Utc::now()).max(super::MINIMUM_POLL_DELAY),
+            parse_retry_after(Some(&short), jiff::Timestamp::now()).max(super::MINIMUM_POLL_DELAY),
             std::time::Duration::from_secs(5)
         );
 
-        let now = chrono::DateTime::parse_from_rfc3339("2026-08-01T08:00:00Z")
-            .map(|value| value.with_timezone(&chrono::Utc));
+        let now = "2026-08-01T08:00:00Z".parse::<jiff::Timestamp>();
         assert!(now.is_ok());
         let Ok(now) = now else { return };
         let later = reqwest::header::HeaderValue::from_static("Sat, 01 Aug 2026 08:00:19 GMT");
@@ -857,6 +862,12 @@ mod tests {
                 "Authorization",
             ),
             (422, validation, "Validation error", "Authorization"),
+            (
+                302,
+                "raw-private-body",
+                "redirected the request (HTTP 302 Found), usually to a sign-in page",
+                "raw-private-body",
+            ),
             (
                 500,
                 "raw-private-body",

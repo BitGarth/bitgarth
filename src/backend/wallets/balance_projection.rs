@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::account_limits::{AccountActivationState, ClassifiedAccount};
 use crate::amounts::UnsignedAmount;
@@ -318,7 +318,7 @@ pub(crate) fn load_wallet_balance_projection_from_summary(
     let manual_balances = crate::db::load_manual_asset_current_balances(user_id)
         .map_err(|error| internal_error("wallet_balance_projection", error))?;
     let entitlements =
-        crate::payments::entitlements::load_feature_entitlements(user_id, Utc::now())
+        crate::payments::entitlements::load_feature_entitlements(user_id, Timestamp::now())
             .map_err(|error| internal_error("wallet_balance_projection", error))?;
     let classifications = crate::db::account_limits::classify_supported_accounts_for_entitlements(
         user_id,
@@ -472,8 +472,6 @@ mod tests {
     #[cfg(feature = "db-tests")]
     #[test]
     fn over_limit_database_fixture_keeps_web_and_projection_balances_in_parity() {
-        use chrono::TimeZone;
-
         use crate::account_limits::{ClassifiedAccount, SupportedAccountKind};
         use crate::backend::wallets::conversions::{
             NativeAccountManualSyncContext, WalletAccountData, convert_wallet_to_view,
@@ -485,7 +483,7 @@ mod tests {
 
         let user_id = unique_user_id();
         setup_test_user(user_id);
-        let now = chrono::Utc.with_ymd_and_hms(2026, 7, 31, 12, 0, 0).unwrap();
+        let now = "2026-07-31T12:00:00Z".parse::<jiff::Timestamp>().unwrap();
         let address = EthAddress::parse(&RawEthAddress::new(
             "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed".to_string(),
         ))
@@ -498,7 +496,7 @@ mod tests {
         );
         let manual_account_id = WalletAccountId::new();
         with_user_db_mut(user_id, |connection| -> Result<(), DbError> {
-            let timestamp = now.to_rfc3339();
+            let timestamp = crate::timestamps::rfc3339(now);
             connection
                 .execute(
                     "INSERT INTO manual_asset_accounts
@@ -514,7 +512,7 @@ mod tests {
                         manual_account_id.to_string(),
                         native.wallet_id.to_string(),
                         timestamp,
-                        now.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+                        now.strftime("%FT%T%.6fZ").to_string(),
                     ],
                 )
                 .map_err(|error| DbError::new(error.to_string()))?;

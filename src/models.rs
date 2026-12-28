@@ -1,5 +1,4 @@
-use chrono::{DateTime, Utc};
-use chrono_tz::Tz;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "server")]
 use sha2::{Digest, Sha256};
@@ -459,16 +458,18 @@ impl std::error::Error for DateTimeParseError {}
 /// Supports both RFC3339 format (e.g., "2026-01-27T15:37:22Z") and
 /// SQLite's datetime format (e.g., "2026-01-27 15:37:22").
 #[cfg(feature = "server")]
-pub(crate) fn parse_datetime(s: &str) -> Result<DateTime<Utc>, DateTimeParseError> {
+pub(crate) fn parse_datetime(s: &str) -> Result<Timestamp, DateTimeParseError> {
     // First try RFC3339 format
-    if let Ok(dt) = s.parse::<DateTime<Utc>>() {
+    if let Ok(dt) = s.parse::<Timestamp>() {
         return Ok(dt);
     }
 
     // Try SQLite's default datetime format: "YYYY-MM-DD HH:MM:SS"
-    use chrono::NaiveDateTime;
-    if let Ok(naive) = NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S") {
-        return Ok(naive.and_utc());
+    use jiff::civil::DateTime;
+    if let Ok(naive) = DateTime::strptime("%Y-%m-%d %H:%M:%S", s) {
+        return jiff::tz::Offset::UTC
+            .to_timestamp(naive)
+            .map_err(|e| DateTimeParseError(e.to_string()));
     }
 
     Err(DateTimeParseError(format!(
@@ -484,8 +485,8 @@ pub(crate) fn parse_datetime(s: &str) -> Result<DateTime<Utc>, DateTimeParseErro
 pub struct User {
     pub user_id: UserId,
     pub username: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 /// Auth method enum for multi-method authentication support
@@ -511,8 +512,8 @@ pub(crate) struct Session {
         dead_code,
         reason = "Retained for future session metadata auditing and diagnostics"
     )]
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub expires_at: Timestamp,
 }
 
 // ============ User Settings ============
@@ -545,7 +546,7 @@ impl DateTimeFormat {
         }
     }
 
-    pub fn chrono_format(&self) -> &'static str {
+    pub fn strftime_pattern(&self) -> &'static str {
         match self {
             DateTimeFormat::YearMonthDay24 => "%Y-%m-%d %H:%M",
             DateTimeFormat::DayMonthYear24 => "%d/%m/%Y %H:%M",
@@ -670,22 +671,51 @@ impl<'de> Deserialize<'de> for CurrencyCode {
     }
 }
 
-/// User timezone wrapper.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct UserTimezone(pub Tz);
+/// A validated name from the bundled IANA database. Keep aliases intact for
+/// existing settings and use the same zone data in the browser and server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(transparent)]
+pub struct UserTimezone(&'static str);
 
 impl UserTimezone {
-    pub fn name(&self) -> String {
-        self.0.to_string()
+    pub const UTC: Self = Self("UTC");
+
+    pub(crate) fn available() -> impl Iterator<Item = Self> {
+        // Factory is tzdata's placeholder for an unconfigured system.
+        jiff_tzdb::available()
+            .filter(|name| *name != "Factory")
+            .map(Self)
+    }
+
+    pub fn name(self) -> &'static str {
+        self.0
+    }
+
+    pub(crate) fn local_date(self, at: Timestamp) -> jiff::civil::Date {
+        at.to_zoned(self.zone()).date()
+    }
+
+    pub(crate) fn zone(self) -> jiff::tz::TimeZone {
+        static ZONES: std::sync::LazyLock<jiff::tz::TimeZoneDatabase> =
+            std::sync::LazyLock::new(jiff::tz::TimeZoneDatabase::bundled);
+        ZONES.get(self.0).unwrap_or(jiff::tz::TimeZone::UTC)
     }
 }
 
-impl Serialize for UserTimezone {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serializer.serialize_str(&self.0.to_string())
+impl std::str::FromStr for UserTimezone {
+    type Err = &'static str;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        jiff_tzdb::get(name)
+            .filter(|(canonical, _)| *canonical == name && name != "Factory")
+            .map(|(name, _)| Self(name))
+            .ok_or("invalid IANA timezone")
+    }
+}
+
+impl fmt::Display for UserTimezone {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
     }
 }
 
@@ -694,23 +724,9 @@ impl<'de> Deserialize<'de> for UserTimezone {
     where
         D: serde::Deserializer<'de>,
     {
-        let value = String::deserialize(deserializer)?;
-        value
-            .parse::<Tz>()
-            .map(UserTimezone)
+        String::deserialize(deserializer)?
+            .parse()
             .map_err(serde::de::Error::custom)
-    }
-}
-
-impl From<Tz> for UserTimezone {
-    fn from(tz: Tz) -> Self {
-        UserTimezone(tz)
-    }
-}
-
-impl From<UserTimezone> for Tz {
-    fn from(tz: UserTimezone) -> Tz {
-        tz.0
     }
 }
 

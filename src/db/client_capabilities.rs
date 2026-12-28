@@ -3,7 +3,7 @@ use crate::client_capabilities::{
     CapabilityId, ClientCapabilityRecord, ClientKeyVerifier, ClientPermission,
 };
 use crate::models::{UserId, parse_datetime};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Row, params, types::Type};
 use std::{collections::HashSet, io, str::FromStr};
 
@@ -95,9 +95,9 @@ pub(crate) fn insert_active_client_capability(
                 record.wrapped_dek.as_deref(),
                 record.wrap_nonce.as_deref(),
                 record.permission.as_str(),
-                record.created_at.to_rfc3339(),
-                record.expires_at.map(|value| value.to_rfc3339()),
-                record.last_used_at.map(|value| value.to_rfc3339()),
+                crate::timestamps::rfc3339(record.created_at),
+                record.expires_at.map(crate::timestamps::rfc3339),
+                record.last_used_at.map(crate::timestamps::rfc3339),
             ],
         )
         .map_err(|error| DbError::from_rusqlite_error("insert active client capability", error))?;
@@ -135,7 +135,7 @@ pub(crate) fn load_client_capability(
 
 pub(crate) fn load_active_client_capability(
     capability_id: CapabilityId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<Option<ClientCapabilityRecord>, DbError> {
     super::with_db(|conn| {
         conn.query_row(
@@ -144,7 +144,7 @@ pub(crate) fn load_active_client_capability(
                  WHERE capability_id = ?1 AND revoked_at IS NULL
                    AND (expires_at IS NULL OR expires_at > ?2)"
             ),
-            params![capability_id.to_string(), now.to_rfc3339()],
+            params![capability_id.to_string(), crate::timestamps::rfc3339(now)],
             parse_record,
         )
         .optional()
@@ -155,7 +155,7 @@ pub(crate) fn load_active_client_capability(
 pub(crate) fn clear_expired_client_capability_wrap(
     user_id: UserId,
     capability_id: CapabilityId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<bool, DbError> {
     super::with_db_mut(|conn| {
         let updated = conn
@@ -167,7 +167,7 @@ pub(crate) fn clear_expired_client_capability_wrap(
                 params![
                     capability_id.to_string(),
                     user_id.to_string(),
-                    now.to_rfc3339()
+                    crate::timestamps::rfc3339(now)
                 ],
             )
             .map_err(|error| {
@@ -198,13 +198,13 @@ pub(crate) fn load_client_capabilities_for_user(
 pub(crate) fn record_client_capability_activity(
     capability_id: CapabilityId,
     user_id: UserId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<bool, DbError> {
     super::with_db_mut(|conn| {
         let transaction = conn.transaction().map_err(|error| {
             DbError::from_rusqlite_error("begin capability activity update", error)
         })?;
-        let now = now.to_rfc3339();
+        let now = crate::timestamps::rfc3339(now);
         let updated = transaction
             .execute(
                 "UPDATE client_capabilities SET last_used_at = ?1
@@ -230,7 +230,7 @@ pub(crate) fn record_client_capability_activity(
 }
 
 pub(crate) fn list_expired_client_capabilities(
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<Vec<ClientCapabilityRecord>, DbError> {
     super::with_db(|conn| {
         let mut statement = conn
@@ -244,7 +244,7 @@ pub(crate) fn list_expired_client_capabilities(
                 DbError::from_rusqlite_error("prepare expired capability list", error)
             })?;
         let rows = statement
-            .query_map(params![now.to_rfc3339()], parse_record)
+            .query_map(params![crate::timestamps::rfc3339(now)], parse_record)
             .map_err(|error| {
                 DbError::from_rusqlite_error("query expired capability list", error)
             })?;
@@ -283,7 +283,7 @@ pub(crate) enum RevokeClientCapabilityResult {
 pub(crate) fn revoke_client_capability(
     user_id: UserId,
     capability_id: CapabilityId,
-    revoked_at: DateTime<Utc>,
+    revoked_at: Timestamp,
 ) -> Result<RevokeClientCapabilityResult, DbError> {
     super::with_db_mut(|conn| {
         let transaction = conn.transaction().map_err(|error| {
@@ -295,7 +295,7 @@ pub(crate) fn revoke_client_capability(
                  SET wrapped_dek = NULL, wrap_nonce = NULL, revoked_at = ?1
                  WHERE capability_id = ?2 AND user_id = ?3 AND revoked_at IS NULL",
                 params![
-                    revoked_at.to_rfc3339(),
+                    crate::timestamps::rfc3339(revoked_at),
                     capability_id.to_string(),
                     user_id.to_string()
                 ],
@@ -359,7 +359,7 @@ pub(crate) fn capability_ids_for_user(user_id: UserId) -> Result<HashSet<Capabil
 mod tests {
     use super::*;
     use crate::db::{acquire_test_runtime, ensure_test_app_user, with_db};
-    use chrono::Duration;
+    use jiff::SignedDuration as Duration;
 
     fn setup() -> (crate::db::TestRuntimeGuard, UserId) {
         let runtime = acquire_test_runtime().expect("test runtime should initialize");
@@ -372,8 +372,8 @@ mod tests {
         user_id: UserId,
         capability_id: CapabilityId,
         raw_key: &[u8; 32],
-        now: DateTime<Utc>,
-        expires_at: Option<DateTime<Utc>>,
+        now: Timestamp,
+        expires_at: Option<Timestamp>,
     ) -> ClientCapabilityRecord {
         ClientCapabilityRecord {
             capability_id,
@@ -395,8 +395,8 @@ mod tests {
         user_id: UserId,
         capability_id: CapabilityId,
         raw_key: &[u8; 32],
-        now: DateTime<Utc>,
-        expires_at: Option<DateTime<Utc>>,
+        now: Timestamp,
+        expires_at: Option<Timestamp>,
     ) -> ClientCapabilityRecord {
         let mut record = active_record(user_id, capability_id, raw_key, now, expires_at);
         record.wrapped_dek = None;
@@ -407,7 +407,7 @@ mod tests {
     #[test]
     fn schema_enforces_verifier_permission_and_private_data_boundary() {
         let (_runtime, user_id) = setup();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let raw_key = [91_u8; 32];
         let record = active_record(
             user_id,
@@ -485,7 +485,7 @@ mod tests {
                     [3_u8; 32].as_slice(),
                     [1_u8].as_slice(),
                     [2_u8; 12].as_slice(),
-                    now.to_rfc3339(),
+                    crate::timestamps::rfc3339(now),
                 ],
             )
             .map_err(|error| DbError::from_rusqlite_error("insert invalid permission", error))
@@ -503,7 +503,7 @@ mod tests {
                     user_id.to_string(),
                     [4_u8; 32].as_slice(),
                     [1_u8].as_slice(),
-                    now.to_rfc3339(),
+                    crate::timestamps::rfc3339(now),
                 ],
             )
             .map_err(|error| DbError::from_rusqlite_error("insert incomplete wrap", error))
@@ -515,7 +515,7 @@ mod tests {
     #[test]
     fn keyless_development_capability_is_active() {
         let (_runtime, user_id) = setup();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let capability_id = CapabilityId::from_bytes([5_u8; 32]);
         let record = active_unencrypted_record(user_id, capability_id, &[5_u8; 32], now, None);
 
@@ -532,7 +532,7 @@ mod tests {
     #[test]
     fn unencrypted_capability_uses_expiry_and_revocation_as_lifecycle_state() {
         let (_runtime, user_id) = setup();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let capability_id = CapabilityId::from_bytes([6_u8; 32]);
         let record = active_unencrypted_record(user_id, capability_id, &[6_u8; 32], now, None);
         insert_active_client_capability(&record).expect("keyless capability should insert");
@@ -570,8 +570,8 @@ mod tests {
             user_id,
             expired_id,
             &[7_u8; 32],
-            now - Duration::minutes(2),
-            Some(now - Duration::minutes(1)),
+            now - Duration::from_mins(2),
+            Some(now - Duration::from_mins(1)),
         ))
         .expect("expired keyless capability should insert");
         assert!(
@@ -584,7 +584,7 @@ mod tests {
     #[test]
     fn optional_expiry_and_revocation_destroy_wrap_authority() {
         let (_runtime, user_id) = setup();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let never_expires_id = CapabilityId::from_bytes([10_u8; 32]);
         insert_active_client_capability(&active_record(
             user_id,
@@ -605,8 +605,8 @@ mod tests {
             user_id,
             expired_id,
             &[11_u8; 32],
-            now - Duration::minutes(2),
-            Some(now - Duration::minutes(1)),
+            now - Duration::from_mins(2),
+            Some(now - Duration::from_mins(1)),
         ))
         .expect("expired fixture should insert");
         assert!(
@@ -631,7 +631,7 @@ mod tests {
             RevokeClientCapabilityResult::Revoked
         );
         assert_eq!(
-            revoke_client_capability(user_id, never_expires_id, now + Duration::seconds(1))
+            revoke_client_capability(user_id, never_expires_id, now + Duration::from_secs(1))
                 .expect("same revocation should be idempotent"),
             RevokeClientCapabilityResult::AlreadyRevoked
         );
@@ -651,7 +651,7 @@ mod tests {
     #[test]
     fn durable_capability_ids_include_revoked_and_expired_rows() {
         let (_runtime, user_id) = setup();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let revoked_id = CapabilityId::from_bytes([18_u8; 32]);
         insert_active_client_capability(&active_record(
             user_id,
@@ -668,8 +668,8 @@ mod tests {
             user_id,
             expired_id,
             &[19_u8; 32],
-            now - Duration::minutes(2),
-            Some(now - Duration::minutes(1)),
+            now - Duration::from_mins(2),
+            Some(now - Duration::from_mins(1)),
         ))
         .expect("expired fixture should insert");
 
@@ -682,13 +682,13 @@ mod tests {
     #[test]
     fn activity_updates_capability_and_user_in_one_transaction() {
         let (_runtime, user_id) = setup();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let capability_id = CapabilityId::from_bytes([20_u8; 32]);
         insert_active_client_capability(&active_record(
             user_id,
             capability_id,
             &[20_u8; 32],
-            now - Duration::minutes(1),
+            now - Duration::from_mins(1),
             None,
         ))
         .expect("capability should insert");
@@ -713,14 +713,14 @@ mod tests {
             Ok::<_, DbError>((capability_activity, user_activity))
         })
         .expect("activity timestamps should load");
-        assert_eq!(capability_activity, now.to_rfc3339());
-        assert_eq!(user_activity, now.to_rfc3339());
+        assert_eq!(capability_activity, crate::timestamps::rfc3339(now));
+        assert_eq!(user_activity, crate::timestamps::rfc3339(now));
     }
 
     #[test]
     fn permission_cap_only_lowers_effective_permission() {
         let (_runtime, user_id) = setup();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let capability_id = CapabilityId::from_bytes([30_u8; 32]);
         let mut record = active_record(user_id, capability_id, &[30_u8; 32], now, None);
         record.permission = ClientPermission::Full;

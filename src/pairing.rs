@@ -3,7 +3,7 @@ use crate::client_capabilities::{CapabilityId, ClientKeyVerifier, ClientPermissi
 use crate::db::encryption::Dek;
 use crate::models::{FieldErrors, UserId};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use jiff::{SignedDuration as Duration, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -15,9 +15,9 @@ use std::time::Duration as StdDuration;
 use zeroize::Zeroize;
 
 pub(crate) const MAX_START_BODY_BYTES: usize = 1024;
-const PAIRING_LIFETIME: Duration = Duration::minutes(10);
-const SOURCE_WINDOW: Duration = Duration::minutes(10);
-const GLOBAL_WINDOW: Duration = Duration::minutes(1);
+const PAIRING_LIFETIME: Duration = Duration::from_mins(10);
+const SOURCE_WINDOW: Duration = Duration::from_mins(10);
+const GLOBAL_WINDOW: Duration = Duration::from_mins(1);
 const MAX_PENDING_PAIRINGS: usize = 1024;
 const MAX_SOURCE_STARTS: usize = 10;
 const MAX_GLOBAL_STARTS: usize = 300;
@@ -134,7 +134,7 @@ struct ApprovedPairing {
     user_id: UserId,
     dek: Option<Dek>,
     _lease: UserRequestLease,
-    active_expires_at: Option<DateTime<Utc>>,
+    active_expires_at: Option<Timestamp>,
 }
 
 pub(crate) struct ApprovedPairingBinding {
@@ -149,7 +149,7 @@ pub(crate) struct ApprovedPairingClaim<'a> {
     pub(crate) dek: Option<&'a Dek>,
     pub(crate) client_name: &'a str,
     pub(crate) permission: ClientPermission,
-    pub(crate) active_expires_at: Option<DateTime<Utc>>,
+    pub(crate) active_expires_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,7 +188,7 @@ struct PendingPairing {
     client_name: String,
     key_verifier: ClientKeyVerifier,
     permission: ClientPermission,
-    expires_at: DateTime<Utc>,
+    expires_at: Timestamp,
     status: PairingStatus,
 }
 
@@ -223,7 +223,7 @@ impl Drop for PendingPairing {
 pub(crate) struct StartedPairing {
     pub(crate) capability_id: CapabilityId,
     pub(crate) code: String,
-    pub(crate) expires_at: DateTime<Utc>,
+    pub(crate) expires_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -239,8 +239,8 @@ pub(crate) enum PairingStartError {
 struct PairingState {
     pending: HashMap<CapabilityId, PendingPairing>,
     verifiers: HashSet<VerifierReservation>,
-    source_starts: HashMap<IpAddr, VecDeque<DateTime<Utc>>>,
-    global_starts: VecDeque<DateTime<Utc>>,
+    source_starts: HashMap<IpAddr, VecDeque<Timestamp>>,
+    global_starts: VecDeque<Timestamp>,
 }
 
 #[derive(Default)]
@@ -263,13 +263,13 @@ impl PairingStore {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.remove_expired(Utc::now());
+            state.remove_expired(Timestamp::now());
         }
     }
 
     pub(crate) fn start<I, F, E>(
         &self,
-        now: DateTime<Utc>,
+        now: Timestamp,
         source: IpAddr,
         start: ValidatedPairingStart,
         generated: I,
@@ -348,13 +348,13 @@ impl PairingStore {
         Err(PairingStartError::GenerationExhausted)
     }
 
-    pub(crate) fn is_live_approval_code(&self, now: DateTime<Utc>, code: &str) -> bool {
+    pub(crate) fn is_live_approval_code(&self, now: Timestamp, code: &str) -> bool {
         self.review(now, code).is_ok()
     }
 
     pub(crate) fn review(
         &self,
-        now: DateTime<Utc>,
+        now: Timestamp,
         display_code: &str,
     ) -> Result<PendingPairingReview, PairingTransitionError> {
         let Some(code) = parse_display_code(display_code) else {
@@ -384,10 +384,10 @@ impl PairingStore {
 
     pub(crate) fn approve<F, E>(
         &self,
-        now: DateTime<Utc>,
+        now: Timestamp,
         capability_id: CapabilityId,
         display_code: &str,
-        active_expires_at: Option<DateTime<Utc>>,
+        active_expires_at: Option<Timestamp>,
         reviewed_permission: ClientPermission,
         bind: F,
     ) -> Result<(), PairingTransitionError>
@@ -425,7 +425,7 @@ impl PairingStore {
 
     pub(crate) fn deny(
         &self,
-        now: DateTime<Utc>,
+        now: Timestamp,
         capability_id: CapabilityId,
         display_code: &str,
     ) -> Result<(), PairingTransitionError> {
@@ -452,7 +452,7 @@ impl PairingStore {
 
     pub(crate) fn claim<F, E>(
         &self,
-        now: DateTime<Utc>,
+        now: Timestamp,
         capability_id: CapabilityId,
         key_verifier: ClientKeyVerifier,
         activate: F,
@@ -493,7 +493,7 @@ impl PairingStore {
     }
 
     #[cfg(test)]
-    fn len_at(&self, now: DateTime<Utc>) -> usize {
+    fn len_at(&self, now: Timestamp) -> usize {
         let mut state = self
             .state
             .lock()
@@ -513,7 +513,7 @@ impl PairingStore {
 }
 
 impl PairingState {
-    fn remove_expired(&mut self, now: DateTime<Utc>) {
+    fn remove_expired(&mut self, now: Timestamp) {
         let expired = self
             .pending
             .iter()
@@ -527,7 +527,7 @@ impl PairingState {
         }
     }
 
-    fn prune_rate_limits(&mut self, now: DateTime<Utc>) {
+    fn prune_rate_limits(&mut self, now: Timestamp) {
         let source_cutoff = now - SOURCE_WINDOW;
         self.source_starts.retain(|_, starts| {
             while starts.front().is_some_and(|at| *at <= source_cutoff) {
@@ -545,7 +545,7 @@ impl PairingState {
         }
     }
 
-    fn rate_limit_retry_after(&self, source: IpAddr, now: DateTime<Utc>) -> Option<u64> {
+    fn rate_limit_retry_after(&self, source: IpAddr, now: Timestamp) -> Option<u64> {
         let source_retry = self
             .source_starts
             .get(&source)
@@ -563,7 +563,7 @@ impl PairingState {
         }
     }
 
-    fn record_start(&mut self, source: IpAddr, now: DateTime<Utc>) {
+    fn record_start(&mut self, source: IpAddr, now: Timestamp) {
         self.source_starts.entry(source).or_default().push_back(now);
         self.global_starts.push_back(now);
     }
@@ -588,23 +588,22 @@ fn parse_display_code(value: &str) -> Option<String> {
     (code.len() == 8 && code.bytes().all(|byte| CODE_ALPHABET.contains(&byte))).then_some(code)
 }
 
-pub(crate) fn format_expiry(value: DateTime<Utc>) -> String {
-    value.to_rfc3339_opts(SecondsFormat::Secs, true)
+pub(crate) fn format_expiry(value: Timestamp) -> String {
+    value.strftime("%FT%TZ").to_string()
 }
 
-fn seconds_until(deadline: DateTime<Utc>, now: DateTime<Utc>) -> u64 {
-    u64::try_from((deadline - now).num_seconds().max(1)).unwrap_or(1)
+fn seconds_until(deadline: Timestamp, now: Timestamp) -> u64 {
+    u64::try_from(deadline.duration_since(now).as_secs().max(1)).unwrap_or(1)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
     use std::net::{IpAddr, Ipv4Addr};
 
-    fn now() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 7, 31, 15, 0, 0)
-            .single()
+    fn now() -> Timestamp {
+        "2026-07-31T15:00:00Z"
+            .parse::<Timestamp>()
             .expect("fixed timestamp should be valid")
     }
 
@@ -719,12 +718,12 @@ mod tests {
                 |_| Ok::<_, ()>(false),
             )
             .unwrap();
-        assert_eq!(first.expires_at, now() + Duration::minutes(10));
-        assert_eq!(store.len_at(now() + Duration::minutes(10)), 0);
+        assert_eq!(first.expires_at, now() + Duration::from_mins(10));
+        assert_eq!(store.len_at(now() + Duration::from_mins(10)), 0);
         assert!(
             store
                 .start(
-                    now() + Duration::minutes(10),
+                    now() + Duration::from_mins(10),
                     source(1),
                     request("one", 1).validate().unwrap(),
                     generated(2, 2),
@@ -737,7 +736,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn expiry_task_releases_an_approved_pairing_without_another_api_request() {
         let store = Arc::new(PairingStore::new());
-        let started_at = Utc::now() - PAIRING_LIFETIME - Duration::seconds(1);
+        let started_at = Timestamp::now() - PAIRING_LIFETIME - Duration::from_secs(1);
         let started = store
             .start(
                 started_at,
@@ -892,7 +891,7 @@ mod tests {
             .unwrap();
             store
                 .start(
-                    now() + Duration::minutes(i64::from(index / 250)),
+                    now() + Duration::from_mins(i64::from(index / 250)),
                     source(u8::try_from(index % 200 + 1).unwrap()),
                     validated,
                     [(unique_bytes(index), unique_code(index))],
@@ -902,7 +901,7 @@ mod tests {
         }
         assert_eq!(
             store.start(
-                now() + Duration::minutes(4),
+                now() + Duration::from_mins(4),
                 source(250),
                 request("full", 250).validate().unwrap(),
                 generated(250, 250),
@@ -969,7 +968,7 @@ mod tests {
             Err(PairingTransitionError::NotFound)
         );
         assert_eq!(
-            store.review(now() + Duration::minutes(10), &code),
+            store.review(now() + Duration::from_mins(10), &code),
             Err(PairingTransitionError::NotFound)
         );
     }
@@ -993,7 +992,7 @@ mod tests {
                 now(),
                 approved.capability_id,
                 &approved_code,
-                Some(now() + Duration::days(3650)),
+                Some(now() + Duration::from_hours(24 * 3650)),
                 crate::client_capabilities::ClientPermission::BalancesRead,
                 || {
                     Ok::<_, ()>(ApprovedPairingBinding {

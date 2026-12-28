@@ -8,7 +8,7 @@ use crate::tasks::raw_ingestion_executor::{
     EtherscanCurrentHeadReplayReport, MempoolCurrentHeadReplayReport, MempoolHeadReplayRequest,
     replay_etherscan_current_heads, replay_mempool_current_heads,
 };
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
 use std::ffi::OsString;
@@ -22,7 +22,7 @@ const RAW_REPLAY_RUN_COMMAND: &str = "run";
 struct RawReplayRequest {
     user_id: UserId,
     scope: RawReplayScope,
-    replayed_at: DateTime<Utc>,
+    replayed_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,7 +219,7 @@ fn parse_run_command(args: &[OsString]) -> Result<RawReplayRequest, RawReplayErr
     Ok(RawReplayRequest {
         user_id,
         scope,
-        replayed_at: Utc::now(),
+        replayed_at: Timestamp::now(),
     })
 }
 
@@ -229,7 +229,7 @@ fn default_run_request() -> RawReplayRequest {
         scope: RawReplayScope::SyncRun {
             sync_run_id: SyncRunId::new(),
         },
-        replayed_at: Utc::now(),
+        replayed_at: Timestamp::now(),
     }
 }
 
@@ -290,7 +290,7 @@ fn run_mempool_head_replay_report(
 
     Ok(RawReplayReport {
         user_id: request.user_id.to_string(),
-        replayed_at: request.replayed_at.to_rfc3339(),
+        replayed_at: crate::timestamps::rfc3339(request.replayed_at),
         scope: match &request.scope {
             RawReplayScope::SyncRun { sync_run_id } => RawReplayScopeReport::SyncRun {
                 sync_run_id: sync_run_id.to_string(),
@@ -318,7 +318,7 @@ fn run_mempool_head_replay_report(
                 "replay_boundary": "current_raw_mempool_heads",
                 "documented_scope": "current_canonical_state_for_source_connection"
             }),
-            observed_at: request.replayed_at.to_rfc3339(),
+            observed_at: crate::timestamps::rfc3339(request.replayed_at),
             observed_item_count,
             attempted_item_count,
             successful_item_count,
@@ -358,7 +358,7 @@ fn run_etherscan_head_replay_report(
 
     Ok(RawReplayReport {
         user_id: request.user_id.to_string(),
-        replayed_at: request.replayed_at.to_rfc3339(),
+        replayed_at: crate::timestamps::rfc3339(request.replayed_at),
         scope: match &request.scope {
             RawReplayScope::SyncRun { sync_run_id } => RawReplayScopeReport::SyncRun {
                 sync_run_id: sync_run_id.to_string(),
@@ -388,7 +388,7 @@ fn run_etherscan_head_replay_report(
                 "normal_family": "txlist",
                 "internal_family": "txlistinternal"
             }),
-            observed_at: request.replayed_at.to_rfc3339(),
+            observed_at: crate::timestamps::rfc3339(request.replayed_at),
             observed_item_count,
             attempted_item_count,
             successful_item_count,
@@ -501,7 +501,7 @@ mod tests {
         db::raw_ingestion::ExactPayloadBytes,
         ethereum::{EthAddress, RawEthAddress},
     };
-    use chrono::{TimeZone, Utc};
+    use jiff::Timestamp;
     use url::Url;
 
     fn sample_btc_address() -> BtcAddress {
@@ -539,9 +539,8 @@ mod tests {
                 asset_id: SyncedAssetId::Bitcoin,
                 network: Network::Mainnet,
                 trigger_kind: SyncRunTriggerKind::Manual,
-                started_at: Utc
-                    .with_ymd_and_hms(2026, 3, 12, 23, 0, 0)
-                    .single()
+                started_at: "2026-03-12T23:00:00Z"
+                    .parse::<Timestamp>()
                     .expect("valid timestamp"),
                 summary_json: None,
             },
@@ -568,9 +567,8 @@ mod tests {
                 asset_id: SyncedAssetId::Ethereum,
                 network: Network::Mainnet,
                 trigger_kind: SyncRunTriggerKind::Manual,
-                started_at: Utc
-                    .with_ymd_and_hms(2026, 3, 12, 23, 20, 0)
-                    .single()
+                started_at: "2026-03-12T23:20:00Z"
+                    .parse::<Timestamp>()
                     .expect("valid timestamp"),
                 summary_json: None,
             },
@@ -589,23 +587,20 @@ mod tests {
             Network::Mainnet,
             None,
             Some(&wallet_label("Replay Wallet")),
-            Utc.with_ymd_and_hms(2026, 3, 12, 23, 1, 0)
-                .single()
+            "2026-03-12T23:01:00Z"
+                .parse::<Timestamp>()
                 .expect("valid timestamp"),
         )
         .expect("bitcoin address should insert");
         let sync_run = start_mempool_sync_run(user_id, inserted.address_id);
-        let success_observed_at = Utc
-            .with_ymd_and_hms(2026, 3, 12, 23, 2, 0)
-            .single()
+        let success_observed_at = "2026-03-12T23:02:00Z"
+            .parse::<Timestamp>()
             .expect("valid timestamp");
-        let failure_observed_at = Utc
-            .with_ymd_and_hms(2026, 3, 12, 23, 3, 0)
-            .single()
+        let failure_observed_at = "2026-03-12T23:03:00Z"
+            .parse::<Timestamp>()
             .expect("valid timestamp");
-        let replayed_at = Utc
-            .with_ymd_and_hms(2026, 3, 12, 23, 4, 0)
-            .single()
+        let replayed_at = "2026-03-12T23:04:00Z"
+            .parse::<Timestamp>()
             .expect("valid timestamp");
         let success_page = MempoolTransactionPage {
             request_url: Url::parse("https://mempool.space/api/address/replay/txs")
@@ -702,7 +697,7 @@ mod tests {
         assert_eq!(report.observation_sets[0].observed_item_count, 3);
         assert_eq!(report.observation_sets[0].attempted_item_count, 3);
         assert_eq!(report.observation_sets[0].successful_item_count, 3);
-        assert_eq!(report.replayed_at, replayed_at.to_rfc3339());
+        assert_eq!(report.replayed_at, crate::timestamps::rfc3339(replayed_at));
 
         assert_eq!(
             report.observation_sets[0].outcome,
@@ -722,8 +717,8 @@ mod tests {
             Network::Mainnet,
             None,
             Some(&wallet_label("Replay Source A")),
-            Utc.with_ymd_and_hms(2026, 3, 12, 23, 10, 0)
-                .single()
+            "2026-03-12T23:10:00Z"
+                .parse::<Timestamp>()
                 .expect("valid timestamp"),
         )
         .expect("first bitcoin address should insert");
@@ -733,21 +728,19 @@ mod tests {
             Network::Mainnet,
             None,
             Some(&wallet_label("Replay Source B")),
-            Utc.with_ymd_and_hms(2026, 3, 12, 23, 11, 0)
-                .single()
+            "2026-03-12T23:11:00Z"
+                .parse::<Timestamp>()
                 .expect("valid timestamp"),
         )
         .expect("second bitcoin address should insert");
 
         let first_run = start_mempool_sync_run(user_id, first_address.address_id);
         let second_run = start_mempool_sync_run(user_id, second_address.address_id);
-        let observed_at = Utc
-            .with_ymd_and_hms(2026, 3, 12, 23, 12, 0)
-            .single()
+        let observed_at = "2026-03-12T23:12:00Z"
+            .parse::<Timestamp>()
             .expect("valid timestamp");
-        let replayed_at = Utc
-            .with_ymd_and_hms(2026, 3, 12, 23, 13, 0)
-            .single()
+        let replayed_at = "2026-03-12T23:13:00Z"
+            .parse::<Timestamp>()
             .expect("valid timestamp");
 
         for (run, address_id, suffix) in [
@@ -808,18 +801,16 @@ mod tests {
             user_id,
             &sample_eth_address("42"),
             "Replay Ethereum Wallet",
-            Utc.with_ymd_and_hms(2026, 3, 12, 23, 21, 0)
-                .single()
+            "2026-03-12T23:21:00Z"
+                .parse::<Timestamp>()
                 .expect("valid timestamp"),
         );
         let sync_run = start_etherscan_sync_run(user_id, inserted.address_id);
-        let observed_at = Utc
-            .with_ymd_and_hms(2026, 3, 12, 23, 22, 0)
-            .single()
+        let observed_at = "2026-03-12T23:22:00Z"
+            .parse::<Timestamp>()
             .expect("valid timestamp");
-        let replayed_at = Utc
-            .with_ymd_and_hms(2026, 3, 12, 23, 23, 0)
-            .single()
+        let replayed_at = "2026-03-12T23:23:00Z"
+            .parse::<Timestamp>()
             .expect("valid timestamp");
         let normal_payload = ExactPayloadBytes::try_new(
             br#"{"hash":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa21","blockNumber":"100","timeStamp":"1","from":"0x1111111111111111111111111111111111111111","to":"0x2222222222222222222222222222222222222222","value":"5","gasPrice":"7","gasUsed":"9","isError":"0","txreceipt_status":"1","nonce":"1"}"#

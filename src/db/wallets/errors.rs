@@ -175,7 +175,7 @@ mod tests {
         setup_test_user, unique_user_id, wallet_label,
     };
     use crate::wallets::{ACCOUNT_LABEL_MAX_LENGTH, AddressScheme, Label, ValidatedExtendedPubkey};
-    use chrono::Utc;
+    use jiff::Timestamp;
 
     fn test_eth_address() -> crate::ethereum::EthAddress {
         let raw = crate::ethereum::RawEthAddress::new(
@@ -196,7 +196,12 @@ mod tests {
         let user_id = unique_user_id();
         setup_test_user(user_id);
 
-        create_eth_wallet_account_fixture(user_id, &test_eth_address(), "Main Wallet", Utc::now());
+        create_eth_wallet_account_fixture(
+            user_id,
+            &test_eth_address(),
+            "Main Wallet",
+            Timestamp::now(),
+        );
 
         let err = crate::db::wallets::single_address::add_ethereum_address(
             user_id,
@@ -204,7 +209,7 @@ mod tests {
             crate::wallets::Network::Mainnet,
             None,
             Some(&wallet_label("  main   wallet ")),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect_err("duplicate wallet label should fail");
 
@@ -223,13 +228,13 @@ mod tests {
             user_id,
             &test_eth_address(),
             "Label Conflict Wallet",
-            Utc::now(),
+            Timestamp::now(),
         );
         let second = add_eth_account_to_existing_wallet_fixture(
             user_id,
             &second_eth_address(),
             first.wallet_id,
-            Utc::now(),
+            Timestamp::now(),
         );
 
         let err = crate::db::wallets::labels::update_account_label(
@@ -237,7 +242,7 @@ mod tests {
             second.account_id,
             Label::parse_with_limit("Ethereum Account 1", ACCOUNT_LABEL_MAX_LENGTH)
                 .expect("label should parse"),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect_err("duplicate account label in same wallet should fail");
 
@@ -262,7 +267,7 @@ mod tests {
             None,
             Some(&wallet_label("Xpub Wallet A")),
             100,
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("first xpub insert should succeed");
 
@@ -272,7 +277,7 @@ mod tests {
             None,
             Some(&wallet_label("Xpub Wallet B")),
             100,
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect_err("duplicate xpub should fail");
 

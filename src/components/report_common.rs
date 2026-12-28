@@ -66,7 +66,7 @@ pub(super) fn LastConfirmedBitcoin(
     show_account: bool,
 ) -> Element {
     let settings = use_context::<SettingsState>();
-    let timezone = (settings.timezone)().into();
+    let timezone = (settings.timezone)();
     let date_format = (settings.date_time_format)();
     let amount = format_number_for_display(
         &observation.amount.formatted_value,
@@ -83,14 +83,14 @@ pub(super) fn LastConfirmedBitcoin(
             if let Some(last) = observation.latest_observed_at {
                 div {
                     "Addresses synced between "
-                    time { datetime: first.to_rfc3339(), "{first_display}" }
+                    time { datetime: crate::timestamps::rfc3339(first), "{first_display}" }
                     " and "
-                    time { datetime: last.to_rfc3339(), "{format_timestamp(&last, timezone, date_format)}" }
+                    time { datetime: crate::timestamps::rfc3339(last), "{format_timestamp(&last, timezone, date_format)}" }
                 }
             } else {
                 div {
                     "Synced "
-                    time { datetime: first.to_rfc3339(), "{first_display}" }
+                    time { datetime: crate::timestamps::rfc3339(first), "{first_display}" }
                 }
             }
         }

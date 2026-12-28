@@ -1,7 +1,7 @@
 use crate::db::{AccountSyncBundle, SyncAddress};
 use crate::transactions::{TransactionCount, TransactionSyncResult};
 use crate::wallets::{DigitalAssetAccountId, DigitalAssetAddressId};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::collections::{HashMap, HashSet};
 
 use super::context::{
@@ -13,7 +13,7 @@ use super::integrations::unfinished_backfill_state;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SyncPlannerInput<'a> {
-    pub(super) now_utc: DateTime<Utc>,
+    pub(super) now_utc: Timestamp,
     pub(super) source: crate::tasks::TriggerSource,
     pub(super) transaction_fetch_policy: TransactionFetchPolicy,
     pub(super) native_account_modes:
@@ -35,7 +35,7 @@ pub(super) enum PlannedSyncIteration {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PlannerCandidate {
     priority: SyncPlannerPriorityTier,
-    last_attempted_at: Option<DateTime<Utc>>,
+    last_attempted_at: Option<Timestamp>,
     stable_tie_breaker: String,
     is_hd_derivation: bool,
 }
@@ -421,7 +421,7 @@ mod tests {
     use super::*;
     use crate::transactions::{ChainTipHeight, ConsecutiveFailureCount, TrackedAddress};
     use crate::wallets::{AddressScheme, DigitalAssetAccountId, Network, SyncedAssetId};
-    use chrono::{Duration, TimeZone};
+    use jiff::SignedDuration as Duration;
 
     fn empty_set() -> HashSet<DigitalAssetAddressId> {
         HashSet::new()
@@ -433,10 +433,8 @@ mod tests {
         &EMPTY
     }
 
-    fn test_utc_now() -> DateTime<Utc> {
-        Utc.timestamp_opt(1_700_000_000, 0)
-            .single()
-            .expect("valid timestamp")
+    fn test_utc_now() -> Timestamp {
+        Timestamp::from_second(1_700_000_000).expect("valid timestamp")
     }
 
     fn make_sync_address(
@@ -473,7 +471,7 @@ mod tests {
     }
 
     fn planner_input<'a>(
-        now_utc: DateTime<Utc>,
+        now_utc: Timestamp,
         pending_address_ids: &'a HashSet<DigitalAssetAddressId>,
         known_activity_address_ids: &'a HashSet<DigitalAssetAddressId>,
         account_transaction_counts: &'a HashMap<DigitalAssetAccountId, TransactionCount>,
@@ -682,7 +680,7 @@ mod tests {
         let account_id = DigitalAssetAccountId::new();
         let now = test_utc_now();
         let mut address = btc_address(account_id, "fresh");
-        address.last_completed_at = Some(now - Duration::minutes(5));
+        address.last_completed_at = Some(now - Duration::from_mins(5));
         address.last_result = Some(TransactionSyncResult::Success);
         let counts = HashMap::new();
         let pending = empty_set();
@@ -708,7 +706,7 @@ mod tests {
         let account_id = DigitalAssetAccountId::new();
         let now = test_utc_now();
         let mut address = btc_address(account_id, "manualfresh");
-        address.last_completed_at = Some(now - Duration::minutes(5));
+        address.last_completed_at = Some(now - Duration::from_mins(5));
         address.last_result = Some(TransactionSyncResult::Success);
         let counts = HashMap::new();
         let pending = empty_set();
@@ -730,7 +728,7 @@ mod tests {
         let account_id = DigitalAssetAccountId::new();
         let now = test_utc_now();
         let mut address = btc_address(account_id, "balfail");
-        address.last_completed_at = Some(now - Duration::minutes(5));
+        address.last_completed_at = Some(now - Duration::from_mins(5));
         address.last_result = Some(TransactionSyncResult::Failure);
         let counts = HashMap::new();
         let pending = empty_set();
@@ -756,7 +754,7 @@ mod tests {
         let account_id = DigitalAssetAccountId::new();
         let now = test_utc_now();
         let mut address = btc_address(account_id, "balanceonly");
-        address.last_completed_at = Some(now - Duration::minutes(5));
+        address.last_completed_at = Some(now - Duration::from_mins(5));
         address.last_result = Some(TransactionSyncResult::Success);
         let pending = HashSet::from([address.address_id]);
         let activity = empty_set();
@@ -1006,7 +1004,7 @@ mod tests {
         failed.last_result = Some(TransactionSyncResult::Failure);
         // Give it an older last_completed_at so it ranks earlier among
         // retryable failed candidates.
-        failed.last_completed_at = Some(now - Duration::hours(2));
+        failed.last_completed_at = Some(now - Duration::from_hours(2));
 
         let mut cold = btc_address(account_id, "cold");
         cold.last_tip_height = Some(ChainTipHeight::try_new(500_000).expect("valid tip"));

@@ -9,15 +9,16 @@ use super::error::DbError;
 use super::sqlite_config::configure_connection;
 use crate::models::CurrencyCode;
 use crate::project_paths::get_price_database_path;
-use chrono::{DateTime, Duration, NaiveDate, SecondsFormat, Utc};
+use crate::timestamps::cache_time_text;
 use dioxus::logger::tracing;
+use jiff::{SignedDuration as Duration, Timestamp, civil::Date};
 use rusqlite::{OptionalExtension, params};
 use rust_decimal::Decimal;
 use std::collections::HashSet;
 use std::path::Path;
 use std::str::FromStr;
 
-pub(crate) const CURRENT_PRICE_CACHE_TTL: Duration = Duration::seconds(5 * 60);
+pub(crate) const CURRENT_PRICE_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CurrentPriceCacheRequest {
@@ -33,10 +34,10 @@ pub(crate) struct CurrentPriceCacheRecord {
     pub(crate) provider_asset_id: String,
     pub(crate) provider_quote_id: Option<String>,
     pub(crate) price: Decimal,
-    pub(crate) observed_at: Option<DateTime<Utc>>,
-    pub(crate) retrieved_at: DateTime<Utc>,
+    pub(crate) observed_at: Option<Timestamp>,
+    pub(crate) retrieved_at: Timestamp,
     pub(crate) license_scope: String,
-    pub(crate) updated_at: DateTime<Utc>,
+    pub(crate) updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -47,8 +48,8 @@ pub(crate) struct CurrentPriceCacheUpsert {
     pub(crate) provider_asset_id: String,
     pub(crate) provider_quote_id: Option<String>,
     pub(crate) price: Decimal,
-    pub(crate) observed_at: Option<DateTime<Utc>>,
-    pub(crate) retrieved_at: DateTime<Utc>,
+    pub(crate) observed_at: Option<Timestamp>,
+    pub(crate) retrieved_at: Timestamp,
     pub(crate) license_scope: String,
 }
 
@@ -58,28 +59,28 @@ pub(crate) struct DailyPriceDateQuery {
     pub(crate) quote_currency: CurrencyCode,
     pub(crate) provider_asset_id: String,
     pub(crate) license_scope: String,
-    pub(crate) start: NaiveDate,
-    pub(crate) end: NaiveDate,
+    pub(crate) start: Date,
+    pub(crate) end: Date,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DailyPricePointQuery {
     pub(crate) asset_id: String,
     pub(crate) quote_currency: CurrencyCode,
-    pub(crate) date_utc: NaiveDate,
+    pub(crate) date_utc: Date,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DailyPricePointUpsert {
     pub(crate) asset_id: String,
     pub(crate) quote_currency: CurrencyCode,
-    pub(crate) price_time_utc: DateTime<Utc>,
-    pub(crate) date_utc: NaiveDate,
+    pub(crate) price_time_utc: Timestamp,
+    pub(crate) date_utc: Date,
     pub(crate) price: Decimal,
     pub(crate) provider_asset_id: String,
     pub(crate) provider_quote_id: Option<String>,
     pub(crate) license_scope: String,
-    pub(crate) retrieved_at: DateTime<Utc>,
+    pub(crate) retrieved_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,14 +88,14 @@ pub(crate) struct DailyPricePointRecord {
     pub(crate) id: String,
     pub(crate) asset_id: String,
     pub(crate) quote_currency: CurrencyCode,
-    pub(crate) price_time_utc: DateTime<Utc>,
-    pub(crate) date_utc: NaiveDate,
+    pub(crate) price_time_utc: Timestamp,
+    pub(crate) date_utc: Date,
     pub(crate) price: Decimal,
     pub(crate) provider: String,
     pub(crate) provider_asset_id: Option<String>,
     pub(crate) provider_quote_id: Option<String>,
     pub(crate) license_scope: String,
-    pub(crate) retrieved_at: DateTime<Utc>,
+    pub(crate) retrieved_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,12 +138,12 @@ pub(crate) fn parse_historical_price_attempt_status(
 pub(crate) struct HistoricalPriceAttemptUpsert {
     pub(crate) asset_id: String,
     pub(crate) provider: String,
-    pub(crate) from_date: NaiveDate,
-    pub(crate) to_date: NaiveDate,
+    pub(crate) from_date: Date,
+    pub(crate) to_date: Date,
     pub(crate) status: HistoricalPriceAttemptStatus,
-    pub(crate) attempted_at: DateTime<Utc>,
+    pub(crate) attempted_at: Timestamp,
     pub(crate) rows_returned: u32,
-    pub(crate) next_retry_after: Option<DateTime<Utc>>,
+    pub(crate) next_retry_after: Option<Timestamp>,
     pub(crate) error_code: Option<String>,
 }
 
@@ -150,15 +151,15 @@ pub(crate) struct HistoricalPriceAttemptUpsert {
 pub(crate) struct HistoricalPriceAttemptQuery {
     pub(crate) asset_id: String,
     pub(crate) provider: String,
-    pub(crate) from_date: NaiveDate,
-    pub(crate) to_date: NaiveDate,
+    pub(crate) from_date: Date,
+    pub(crate) to_date: Date,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HistoricalPriceAttemptCooldownQuery {
     pub(crate) asset_id: String,
     pub(crate) provider: String,
-    pub(crate) min_attempted_at: DateTime<Utc>,
+    pub(crate) min_attempted_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,12 +167,12 @@ pub(crate) struct HistoricalPriceAttemptRecord {
     pub(crate) id: String,
     pub(crate) asset_id: String,
     pub(crate) provider: String,
-    pub(crate) from_date: NaiveDate,
-    pub(crate) to_date: NaiveDate,
+    pub(crate) from_date: Date,
+    pub(crate) to_date: Date,
     pub(crate) status: HistoricalPriceAttemptStatus,
-    pub(crate) attempted_at: DateTime<Utc>,
+    pub(crate) attempted_at: Timestamp,
     pub(crate) rows_returned: u32,
-    pub(crate) next_retry_after: Option<DateTime<Utc>>,
+    pub(crate) next_retry_after: Option<Timestamp>,
     pub(crate) error_code: Option<String>,
 }
 
@@ -183,7 +184,7 @@ pub(crate) struct CoinGeckoCatalogUpsert {
     pub(crate) name: String,
     pub(crate) platforms_json: Option<String>,
     pub(crate) status: String,
-    pub(crate) retrieved_at: DateTime<Utc>,
+    pub(crate) retrieved_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,7 +195,7 @@ pub(crate) struct CoinGeckoCatalogSearchRow {
     pub(crate) name: String,
     pub(crate) platforms_json: Option<String>,
     pub(crate) status: String,
-    pub(crate) retrieved_at: DateTime<Utc>,
+    pub(crate) retrieved_at: Timestamp,
 }
 
 const MIGRATIONS: &[(&str, &str)] = &[
@@ -379,28 +380,23 @@ fn read_raw_historical_price_attempt_row(
     })
 }
 
-fn cache_time_text(value: DateTime<Utc>) -> String {
-    value.to_rfc3339_opts(SecondsFormat::AutoSi, true)
+fn date_text(value: Date) -> String {
+    value.strftime("%Y-%m-%d").to_string()
 }
 
-fn date_text(value: NaiveDate) -> String {
-    value.format("%Y-%m-%d").to_string()
-}
-
-fn parse_prices_db_utc(raw: &str, context: &str) -> Result<DateTime<Utc>, DbError> {
-    DateTime::parse_from_rfc3339(raw)
-        .map(|value| value.with_timezone(&Utc))
+fn parse_prices_db_utc(raw: &str, context: &str) -> Result<Timestamp, DbError> {
+    raw.parse::<Timestamp>()
         .map_err(|err| DbError::new(format!("{context}: invalid timestamp {raw}: {err}")))
 }
 
-fn parse_prices_db_date(raw: &str, context: &str) -> Result<NaiveDate, DbError> {
-    NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+fn parse_prices_db_date(raw: &str, context: &str) -> Result<Date, DbError> {
+    Date::strptime("%Y-%m-%d", raw)
         .map_err(|err| DbError::new(format!("{context}: invalid date {raw}: {err}")))
 }
 
-fn parse_current_price_cache_utc(raw: &str, field: &'static str) -> Option<DateTime<Utc>> {
-    match DateTime::parse_from_rfc3339(raw) {
-        Ok(value) => Some(value.with_timezone(&Utc)),
+fn parse_current_price_cache_utc(raw: &str, field: &'static str) -> Option<Timestamp> {
+    match raw.parse::<Timestamp>() {
+        Ok(value) => Some(value),
         Err(_) => {
             tracing::warn!(
                 field,
@@ -426,7 +422,7 @@ fn parse_current_price_cache_decimal(raw: &str) -> Option<Decimal> {
 fn raw_current_price_cache_to_record(
     raw: RawCurrentPriceCacheRow,
     quote_currency: CurrencyCode,
-    cutoff: DateTime<Utc>,
+    cutoff: Timestamp,
 ) -> Option<CurrentPriceCacheRecord> {
     let price = parse_current_price_cache_decimal(&raw.price)?;
     let observed_at = match raw.observed_at.as_deref() {
@@ -514,7 +510,7 @@ pub(crate) fn load_fresh_current_price_cache(
     requests: &[CurrentPriceCacheRequest],
     quote_currency: CurrencyCode,
     provider: &str,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<Vec<CurrentPriceCacheRecord>, DbError> {
     if requests.is_empty() {
         return Ok(Vec::new());
@@ -642,10 +638,7 @@ fn historical_price_attempt_id(row: &HistoricalPriceAttemptUpsert) -> String {
     )
 }
 
-fn validate_historical_price_attempt_span(
-    from_date: NaiveDate,
-    to_date: NaiveDate,
-) -> Result<(), DbError> {
+fn validate_historical_price_attempt_span(from_date: Date, to_date: Date) -> Result<(), DbError> {
     if from_date > to_date {
         return Err(DbError::new(format!(
             "historical price attempt: invalid date span {} > {}",
@@ -666,7 +659,7 @@ pub(crate) fn upsert_historical_price_attempt(
     let to_date = date_text(row.to_date);
     let attempted_at = cache_time_text(row.attempted_at);
     let next_retry_after = row.next_retry_after.map(cache_time_text);
-    let now = cache_time_text(Utc::now());
+    let now = cache_time_text(Timestamp::now());
 
     conn.execute(
         "INSERT INTO historical_price_attempts (
@@ -809,7 +802,7 @@ pub(crate) fn latest_historical_price_cooldown_attempt(
 pub(crate) fn load_daily_price_dates(
     conn: &rusqlite::Connection,
     query: &DailyPriceDateQuery,
-) -> Result<Vec<NaiveDate>, DbError> {
+) -> Result<Vec<Date>, DbError> {
     let mut stmt = conn
         .prepare(
             "SELECT date_utc
@@ -906,8 +899,8 @@ fn provider_preference_rank(provider: &str) -> u8 {
 
 fn is_final_daily_price_point(row: &DailyPricePointRecord) -> bool {
     // Match shared_history::covered_dates when choosing between legacy rows.
-    row.retrieved_at.date_naive() > row.date_utc
-        || row.price_time_utc == row.date_utc.and_time(chrono::NaiveTime::MIN).and_utc()
+    crate::timestamps::utc_date(row.retrieved_at) > row.date_utc
+        || jiff::tz::Offset::UTC.to_datetime(row.price_time_utc) == row.date_utc.at(0, 0, 0, 0)
 }
 
 pub(crate) fn select_daily_price_point(
@@ -961,7 +954,7 @@ fn upsert_daily_price_points_in_transaction(
     conn: &rusqlite::Connection,
     rows: &[DailyPricePointUpsert],
 ) -> Result<usize, DbError> {
-    let now = Utc::now();
+    let now = Timestamp::now();
     let mut stmt = conn
         .prepare(
             "INSERT INTO price_points (
@@ -1016,7 +1009,7 @@ fn upsert_daily_price_points_in_transaction(
 
 pub(crate) fn latest_coingecko_catalog_retrieved_at(
     conn: &rusqlite::Connection,
-) -> Result<Option<DateTime<Utc>>, DbError> {
+) -> Result<Option<Timestamp>, DbError> {
     let raw = conn
         .query_row(
             "SELECT retrieved_at
@@ -1039,7 +1032,7 @@ pub(crate) fn latest_coingecko_catalog_retrieved_at(
 pub(crate) fn replace_or_upsert_coingecko_catalog_rows(
     conn: &rusqlite::Connection,
     rows: &[CoinGeckoCatalogUpsert],
-    retrieved_at: DateTime<Utc>,
+    retrieved_at: Timestamp,
 ) -> Result<(), DbError> {
     if rows.is_empty() {
         return Ok(());
@@ -1063,7 +1056,7 @@ pub(crate) fn replace_or_upsert_coingecko_catalog_rows(
 fn upsert_coingecko_catalog_rows_in_transaction(
     conn: &rusqlite::Connection,
     rows: &[CoinGeckoCatalogUpsert],
-    retrieved_at: DateTime<Utc>,
+    retrieved_at: Timestamp,
 ) -> Result<(), DbError> {
     let retrieved_at = cache_time_text(retrieved_at);
     let mut stmt = conn
@@ -1282,7 +1275,6 @@ pub(crate) fn count_active_coingecko_in_set(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
     use rusqlite::params;
     use std::path::{Path, PathBuf};
 
@@ -1330,10 +1322,9 @@ mod tests {
         PathBuf::from(path)
     }
 
-    fn utc(raw: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(raw)
+    fn utc(raw: &str) -> Timestamp {
+        raw.parse::<Timestamp>()
             .expect("test timestamp should parse")
-            .with_timezone(&Utc)
     }
 
     fn usd() -> CurrencyCode {
@@ -1347,14 +1338,14 @@ mod tests {
     fn test_daily_record(
         id: &str,
         provider: &str,
-        retrieved_at: DateTime<Utc>,
+        retrieved_at: Timestamp,
     ) -> DailyPricePointRecord {
         DailyPricePointRecord {
             id: id.to_string(),
             asset_id: "bitcoin".to_string(),
             quote_currency: usd(),
             price_time_utc: utc("2026-06-10T00:00:00Z"),
-            date_utc: NaiveDate::from_ymd_opt(2026, 6, 10).expect("test date"),
+            date_utc: Date::new(2026, 6, 10).expect("test date"),
             price: decimal("100.00"),
             provider: provider.to_string(),
             provider_asset_id: Some("bitcoin".to_string()),
@@ -1377,12 +1368,12 @@ mod tests {
               provider_asset_id, granularity, price_kind, license_scope, retrieved_at, created_at, updated_at)
              VALUES ('other', 'bitcoin', 'USD', ?1, ?2, '42', 'other', 'bitcoin',
                      'daily', 'daily_point', 'public_keyless', ?1, ?1, ?1)",
-            params![at.to_rfc3339(), at.date_naive()],
+            params![crate::timestamps::rfc3339(at), crate::timestamps::utc_date(at)],
         ).expect("seed other provider");
         let query = DailyPricePointQuery {
             asset_id: "bitcoin".into(),
             quote_currency: usd(),
-            date_utc: at.date_naive(),
+            date_utc: crate::timestamps::utc_date(at),
         };
         assert_eq!(
             lookup_daily_price_point(&conn, &query).expect("lookup"),
@@ -1442,7 +1433,7 @@ mod tests {
         asset_id: &str,
         provider_asset_id: &str,
         price: &str,
-        retrieved_at: DateTime<Utc>,
+        retrieved_at: Timestamp,
     ) -> CurrentPriceCacheUpsert {
         CurrentPriceCacheUpsert {
             asset_id: asset_id.to_string(),
@@ -1461,7 +1452,7 @@ mod tests {
         provider_asset_id: &str,
         symbol: &str,
         name: &str,
-        retrieved_at: DateTime<Utc>,
+        retrieved_at: Timestamp,
     ) -> CoinGeckoCatalogUpsert {
         CoinGeckoCatalogUpsert {
             provider_asset_id: provider_asset_id.to_string(),
@@ -1730,8 +1721,8 @@ mod tests {
         let conn = migrated_memory_connection();
         let older_attempted_at = utc("2026-07-04T00:00:00Z");
         let newer_attempted_at = utc("2026-07-04T01:00:00Z");
-        let from_date = NaiveDate::from_ymd_opt(2026, 7, 1).expect("test date");
-        let to_date = NaiveDate::from_ymd_opt(2026, 7, 4).expect("test date");
+        let from_date = Date::new(2026, 7, 1).expect("test date");
+        let to_date = Date::new(2026, 7, 4).expect("test date");
         let next_retry_after = utc("2026-07-04T02:00:00Z");
 
         upsert_historical_price_attempt(
@@ -1770,7 +1761,7 @@ mod tests {
             &HistoricalPriceAttemptQuery {
                 asset_id: "based-baby".to_string(),
                 provider: "coingecko".to_string(),
-                from_date: NaiveDate::from_ymd_opt(2026, 7, 2).expect("test date"),
+                from_date: Date::new(2026, 7, 2).expect("test date"),
                 to_date,
             },
         )
@@ -1810,8 +1801,8 @@ mod tests {
             HistoricalPriceAttemptUpsert {
                 asset_id: "based-baby".to_string(),
                 provider: "coingecko".to_string(),
-                from_date: NaiveDate::from_ymd_opt(2026, 7, 4).expect("test date"),
-                to_date: NaiveDate::from_ymd_opt(2026, 7, 10).expect("test date"),
+                from_date: Date::new(2026, 7, 4).expect("test date"),
+                to_date: Date::new(2026, 7, 10).expect("test date"),
                 status: HistoricalPriceAttemptStatus::SuccessEmpty,
                 attempted_at: utc("2026-07-11T00:00:00Z"),
                 rows_returned: 0,
@@ -1825,8 +1816,8 @@ mod tests {
             HistoricalPriceAttemptUpsert {
                 asset_id: "based-baby".to_string(),
                 provider: "coingecko".to_string(),
-                from_date: NaiveDate::from_ymd_opt(2026, 7, 5).expect("test date"),
-                to_date: NaiveDate::from_ymd_opt(2026, 7, 11).expect("test date"),
+                from_date: Date::new(2026, 7, 5).expect("test date"),
+                to_date: Date::new(2026, 7, 11).expect("test date"),
                 status: HistoricalPriceAttemptStatus::TransientFailure,
                 attempted_at: utc("2026-07-11T00:05:00Z"),
                 rows_returned: 0,
@@ -1848,14 +1839,8 @@ mod tests {
         .expect("recent cooldown attempt should exist");
 
         assert_eq!(row.status, HistoricalPriceAttemptStatus::SuccessEmpty);
-        assert_eq!(
-            row.from_date,
-            NaiveDate::from_ymd_opt(2026, 7, 4).expect("test date")
-        );
-        assert_eq!(
-            row.to_date,
-            NaiveDate::from_ymd_opt(2026, 7, 10).expect("test date")
-        );
+        assert_eq!(row.from_date, Date::new(2026, 7, 4).expect("test date"));
+        assert_eq!(row.to_date, Date::new(2026, 7, 10).expect("test date"));
         assert_eq!(row.attempted_at, utc("2026-07-11T00:00:00Z"));
 
         let stale = latest_historical_price_cooldown_attempt(
@@ -1941,8 +1926,8 @@ mod tests {
     #[test]
     fn historical_price_attempt_rejects_invalid_span() {
         let conn = migrated_memory_connection();
-        let from_date = NaiveDate::from_ymd_opt(2026, 7, 4).expect("test date");
-        let to_date = NaiveDate::from_ymd_opt(2026, 7, 1).expect("test date");
+        let from_date = Date::new(2026, 7, 4).expect("test date");
+        let to_date = Date::new(2026, 7, 1).expect("test date");
 
         let upsert_result = upsert_historical_price_attempt(
             &conn,
@@ -2004,8 +1989,8 @@ mod tests {
     #[test]
     fn historical_price_attempt_stale_upsert_keeps_newer_metadata() {
         let conn = migrated_memory_connection();
-        let from_date = NaiveDate::from_ymd_opt(2026, 7, 1).expect("test date");
-        let to_date = NaiveDate::from_ymd_opt(2026, 7, 4).expect("test date");
+        let from_date = Date::new(2026, 7, 1).expect("test date");
+        let to_date = Date::new(2026, 7, 4).expect("test date");
         let newer_attempted_at = utc("2026-07-04T02:00:00Z");
         let older_attempted_at = utc("2026-07-04T01:00:00Z");
         let newer_next_retry_after = utc("2026-07-04T03:00:00Z");
@@ -2063,9 +2048,8 @@ mod tests {
     #[test]
     fn load_daily_price_dates_returns_matching_dates_only() {
         let conn = migrated_memory_connection();
-        let retrieved_at = Utc
-            .with_ymd_and_hms(2026, 6, 10, 12, 0, 0)
-            .single()
+        let retrieved_at = "2026-06-10T12:00:00Z"
+            .parse::<Timestamp>()
             .expect("test time");
 
         upsert_daily_price_points(
@@ -2074,11 +2058,10 @@ mod tests {
                 DailyPricePointUpsert {
                     asset_id: "bitcoin".to_string(),
                     quote_currency: usd(),
-                    price_time_utc: Utc
-                        .with_ymd_and_hms(2026, 6, 9, 0, 0, 0)
-                        .single()
+                    price_time_utc: "2026-06-09T00:00:00Z"
+                        .parse::<Timestamp>()
                         .expect("test time"),
-                    date_utc: NaiveDate::from_ymd_opt(2026, 6, 9).expect("test date"),
+                    date_utc: Date::new(2026, 6, 9).expect("test date"),
                     price: Decimal::new(1000000, 2),
                     provider_asset_id: "bitcoin".to_string(),
                     provider_quote_id: Some("usd".to_string()),
@@ -2088,11 +2071,10 @@ mod tests {
                 DailyPricePointUpsert {
                     asset_id: "bitcoin".to_string(),
                     quote_currency: usd(),
-                    price_time_utc: Utc
-                        .with_ymd_and_hms(2026, 6, 8, 0, 0, 0)
-                        .single()
+                    price_time_utc: "2026-06-08T00:00:00Z"
+                        .parse::<Timestamp>()
                         .expect("test time"),
-                    date_utc: NaiveDate::from_ymd_opt(2026, 6, 8).expect("test date"),
+                    date_utc: Date::new(2026, 6, 8).expect("test date"),
                     price: Decimal::new(990000, 2),
                     provider_asset_id: "wrapped-bitcoin".to_string(),
                     provider_quote_id: Some("usd".to_string()),
@@ -2102,11 +2084,10 @@ mod tests {
                 DailyPricePointUpsert {
                     asset_id: "bitcoin".to_string(),
                     quote_currency: usd(),
-                    price_time_utc: Utc
-                        .with_ymd_and_hms(2026, 6, 7, 0, 0, 0)
-                        .single()
+                    price_time_utc: "2026-06-07T00:00:00Z"
+                        .parse::<Timestamp>()
                         .expect("test time"),
-                    date_utc: NaiveDate::from_ymd_opt(2026, 6, 7).expect("test date"),
+                    date_utc: Date::new(2026, 6, 7).expect("test date"),
                     price: Decimal::new(980000, 2),
                     provider_asset_id: "bitcoin".to_string(),
                     provider_quote_id: Some("usd".to_string()),
@@ -2116,11 +2097,10 @@ mod tests {
                 DailyPricePointUpsert {
                     asset_id: "bitcoin".to_string(),
                     quote_currency: usd(),
-                    price_time_utc: Utc
-                        .with_ymd_and_hms(2026, 7, 1, 0, 0, 0)
-                        .single()
+                    price_time_utc: "2026-07-01T00:00:00Z"
+                        .parse::<Timestamp>()
                         .expect("test time"),
-                    date_utc: NaiveDate::from_ymd_opt(2026, 7, 1).expect("test date"),
+                    date_utc: Date::new(2026, 7, 1).expect("test date"),
                     price: Decimal::new(1010000, 2),
                     provider_asset_id: "bitcoin".to_string(),
                     provider_quote_id: Some("usd".to_string()),
@@ -2138,16 +2118,13 @@ mod tests {
                 quote_currency: usd(),
                 provider_asset_id: "bitcoin".to_string(),
                 license_scope: "public_keyless".to_string(),
-                start: NaiveDate::from_ymd_opt(2026, 6, 1).expect("test date"),
-                end: NaiveDate::from_ymd_opt(2026, 6, 30).expect("test date"),
+                start: Date::new(2026, 6, 1).expect("test date"),
+                end: Date::new(2026, 6, 30).expect("test date"),
             },
         )
         .expect("date query should succeed");
 
-        assert_eq!(
-            dates,
-            vec![NaiveDate::from_ymd_opt(2026, 6, 9).expect("test date")]
-        );
+        assert_eq!(dates, vec![Date::new(2026, 6, 9).expect("test date")]);
     }
 
     #[test]
@@ -2158,7 +2135,7 @@ mod tests {
             asset_id: "bitcoin".to_owned(),
             quote_currency: usd(),
             price_time_utc: utc("2026-06-09T12:00:00Z"),
-            date_utc: utc("2026-06-09T12:00:00Z").date_naive(),
+            date_utc: crate::timestamps::utc_date(utc("2026-06-09T12:00:00Z")),
             price: decimal("100.00"),
             provider_asset_id: "bitcoin".into(),
             provider_quote_id: None,
@@ -2183,7 +2160,7 @@ mod tests {
     #[test]
     fn legacy_same_day_live_sample_yields_to_published_midnight_point() {
         let conn = migrated_memory_connection();
-        let day = utc("2026-06-09T00:00:00Z").date_naive();
+        let day = crate::timestamps::utc_date(utc("2026-06-09T00:00:00Z"));
         let mut row = DailyPricePointUpsert {
             asset_id: "bitcoin".to_owned(),
             quote_currency: usd(),
@@ -2227,7 +2204,7 @@ mod tests {
     #[test]
     fn daily_history_prefers_midnight_quote_over_later_same_day_sample() {
         let conn = migrated_memory_connection();
-        let day = utc("2026-06-09T00:00:00Z").date_naive();
+        let day = crate::timestamps::utc_date(utc("2026-06-09T00:00:00Z"));
         for (price, time, retrieved_at) in [
             ("10", "2026-06-09T00:00:00Z", "2026-06-09T00:05:00Z"),
             ("20", "2026-06-09T12:00:00Z", "2026-06-09T12:00:00Z"),
@@ -2252,18 +2229,16 @@ mod tests {
     #[test]
     fn daily_price_upsert_is_idempotent() {
         let conn = migrated_memory_connection();
-        let retrieved_at = Utc
-            .with_ymd_and_hms(2026, 6, 10, 12, 0, 0)
-            .single()
+        let retrieved_at = "2026-06-10T12:00:00Z"
+            .parse::<Timestamp>()
             .expect("test time");
         let row = DailyPricePointUpsert {
             asset_id: "ethereum".to_string(),
             quote_currency: usd(),
-            price_time_utc: Utc
-                .with_ymd_and_hms(2026, 6, 9, 0, 0, 0)
-                .single()
+            price_time_utc: "2026-06-09T00:00:00Z"
+                .parse::<Timestamp>()
                 .expect("test time"),
-            date_utc: NaiveDate::from_ymd_opt(2026, 6, 9).expect("test date"),
+            date_utc: Date::new(2026, 6, 9).expect("test date"),
             price: Decimal::new(250000, 2),
             provider_asset_id: "ethereum".to_string(),
             provider_quote_id: Some("usd".to_string()),
@@ -2316,7 +2291,7 @@ mod tests {
     fn current_price_cache_preserves_subsecond_freshness_boundary() {
         let conn = migrated_memory_connection();
         let now = utc("2026-06-06T12:00:00.500Z");
-        let retrieved_at = now - CURRENT_PRICE_CACHE_TTL + Duration::milliseconds(250);
+        let retrieved_at = now - CURRENT_PRICE_CACHE_TTL + Duration::from_millis(250);
         upsert_current_price_cache(
             &conn,
             cache_upsert("bitcoin", "bitcoin", "100.00", retrieved_at),
@@ -2340,8 +2315,8 @@ mod tests {
     fn current_price_cache_reads_fresh_rows_and_skips_stale_rows() {
         let conn = migrated_memory_connection();
         let now = utc("2026-06-06T12:00:00Z");
-        let fresh_at = now - CURRENT_PRICE_CACHE_TTL + Duration::seconds(1);
-        let stale_at = now - CURRENT_PRICE_CACHE_TTL - Duration::seconds(1);
+        let fresh_at = now - CURRENT_PRICE_CACHE_TTL + Duration::from_secs(1);
+        let stale_at = now - CURRENT_PRICE_CACHE_TTL - Duration::from_secs(1);
 
         upsert_current_price_cache(
             &conn,
@@ -2600,9 +2575,9 @@ mod tests {
     fn count_active_coingecko_catalog_counts_active_rows_and_matches() {
         let _runtime = crate::db::acquire_test_runtime().expect("test runtime should initialize");
         let conn = crate::db::initialize_prices_db().expect("prices db should initialize");
-        let retrieved_at = chrono::DateTime::parse_from_rfc3339("2026-06-08T12:00:00Z")
-            .expect("timestamp")
-            .with_timezone(&chrono::Utc);
+        let retrieved_at = "2026-06-08T12:00:00Z"
+            .parse::<jiff::Timestamp>()
+            .expect("timestamp");
         replace_or_upsert_coingecko_catalog_rows(
             &conn,
             &[
@@ -2661,9 +2636,9 @@ mod tests {
     fn count_active_coingecko_catalog_ignores_inactive_rows() {
         let _runtime = crate::db::acquire_test_runtime().expect("test runtime should initialize");
         let conn = crate::db::initialize_prices_db().expect("prices db should initialize");
-        let retrieved_at = chrono::DateTime::parse_from_rfc3339("2026-06-08T12:00:00Z")
-            .expect("timestamp")
-            .with_timezone(&chrono::Utc);
+        let retrieved_at = "2026-06-08T12:00:00Z"
+            .parse::<jiff::Timestamp>()
+            .expect("timestamp");
         replace_or_upsert_coingecko_catalog_rows(
             &conn,
             &[CoinGeckoCatalogUpsert {

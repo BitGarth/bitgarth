@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 #[cfg(feature = "server")]
 use crate::models::UserId;
@@ -7,15 +7,15 @@ use crate::models::UserId;
 pub(crate) struct PriceHistoryAssetWork {
     pub(crate) asset_id: String,
     pub(crate) provider_asset_id: String,
-    pub(crate) first_owned_date: NaiveDate,
+    pub(crate) first_owned_date: Date,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PriceHistoryWorkCandidate {
     asset_id: String,
     provider_asset_id: Option<String>,
-    created_at_date: NaiveDate,
-    first_evidence_date: Option<NaiveDate>,
+    created_at_date: Date,
+    first_evidence_date: Option<Date>,
 }
 
 #[cfg(feature = "server")]
@@ -35,7 +35,7 @@ pub(crate) fn load_user_price_history_work(
                 provider_asset_id: crate::asset_capabilities::asset(&asset_id)
                     .and_then(|asset| asset.price_refs.coingecko.as_deref())
                     .map(str::to_string),
-                created_at_date: account.created_at.date_naive(),
+                created_at_date: crate::timestamps::utc_date(account.created_at),
                 first_evidence_date: first_owned_dates
                     .native_by_account_id
                     .get(&account_id)
@@ -52,7 +52,7 @@ pub(crate) fn load_user_price_history_work(
                 row.asset_id.as_str(),
                 Some(row.coingecko_id.as_str()),
             ),
-            created_at_date: row.created_at.date_naive(),
+            created_at_date: crate::timestamps::utc_date(row.created_at),
             first_evidence_date: first_owned_dates
                 .manual_by_account_id
                 .get(&account_id)
@@ -87,8 +87,8 @@ fn select_price_history_asset_work(
 #[cfg(feature = "server")]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct PriceHistoryFirstOwnedDates {
-    native_by_account_id: std::collections::HashMap<String, NaiveDate>,
-    manual_by_account_id: std::collections::HashMap<String, NaiveDate>,
+    native_by_account_id: std::collections::HashMap<String, Date>,
+    manual_by_account_id: std::collections::HashMap<String, Date>,
 }
 
 #[cfg(feature = "server")]
@@ -106,7 +106,7 @@ fn load_price_history_first_owned_dates(
 #[cfg(feature = "server")]
 fn load_native_first_owned_dates(
     conn: &rusqlite::Connection,
-) -> Result<std::collections::HashMap<String, NaiveDate>, crate::db::DbError> {
+) -> Result<std::collections::HashMap<String, Date>, crate::db::DbError> {
     let mut stmt = conn
         .prepare(
             "SELECT account_id, MIN(occurred_at)
@@ -136,7 +136,7 @@ fn load_native_first_owned_dates(
             let occurred_at = crate::models::parse_datetime(&occurred_at).map_err(|err| {
                 crate::db::DbError::new(format!("Invalid native first-owned date in DB: {err}"))
             })?;
-            dates.insert(account_id, occurred_at.date_naive());
+            dates.insert(account_id, crate::timestamps::utc_date(occurred_at));
         }
     }
 
@@ -146,7 +146,7 @@ fn load_native_first_owned_dates(
 #[cfg(feature = "server")]
 fn load_manual_first_owned_dates(
     conn: &rusqlite::Connection,
-) -> Result<std::collections::HashMap<String, NaiveDate>, crate::db::DbError> {
+) -> Result<std::collections::HashMap<String, Date>, crate::db::DbError> {
     let mut stmt = conn
         .prepare(
             "SELECT account_id, MIN(asserted_on)
@@ -172,10 +172,9 @@ fn load_manual_first_owned_dates(
             crate::db::DbError::new(format!("Failed to read manual first-owned date row: {err}"))
         })?;
         if let Some(asserted_on) = asserted_on {
-            let asserted_on =
-                NaiveDate::parse_from_str(&asserted_on, "%Y-%m-%d").map_err(|err| {
-                    crate::db::DbError::new(format!("Invalid manual first-owned date in DB: {err}"))
-                })?;
+            let asserted_on = Date::strptime("%Y-%m-%d", &asserted_on).map_err(|err| {
+                crate::db::DbError::new(format!("Invalid manual first-owned date in DB: {err}"))
+            })?;
             dates.insert(account_id, asserted_on);
         }
     }
@@ -184,7 +183,7 @@ fn load_manual_first_owned_dates(
 }
 
 pub(crate) fn merge_asset_work(rows: Vec<PriceHistoryAssetWork>) -> Vec<PriceHistoryAssetWork> {
-    let mut merged = std::collections::BTreeMap::<(String, String), NaiveDate>::new();
+    let mut merged = std::collections::BTreeMap::<(String, String), Date>::new();
     for row in rows {
         let key = (row.asset_id, row.provider_asset_id);
         merged
@@ -209,8 +208,8 @@ pub(crate) fn merge_asset_work(rows: Vec<PriceHistoryAssetWork>) -> Vec<PriceHis
 mod tests {
     use super::*;
 
-    fn d(value: &str) -> NaiveDate {
-        NaiveDate::parse_from_str(value, "%Y-%m-%d").expect("test date")
+    fn d(value: &str) -> Date {
+        Date::strptime("%Y-%m-%d", value).expect("test date")
     }
 
     #[test]

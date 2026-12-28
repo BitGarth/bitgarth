@@ -345,7 +345,7 @@ pub(super) fn ManualAssertionsSection(
                                     div { class: "tx-card-details",
                                         div { class: "tx-card-detail-item",
                                             span { class: "tx-card-detail-label", "Date" }
-                                            span { "{row.asserted_on}" }
+                                            span { "{date_display}" }
                                         }
                                         div { class: "tx-card-detail-item",
                                             span { class: "tx-card-detail-label", "Balance" }

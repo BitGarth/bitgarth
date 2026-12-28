@@ -11,9 +11,9 @@ use crate::transactions::{
     AddressCount, RateLimitedIntegration, SyncErrorMessage, TransactionCount, TransactionSyncRunId,
 };
 use crate::wallets::{DigitalAssetAccountId, DigitalAssetAddressId, Network, SyncedAssetId};
-use chrono::{DateTime, Utc};
 use dioxus::logger::tracing;
-use std::collections::{HashMap, HashSet};
+use jiff::Timestamp;
+use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
 /// Why the sync gate skipped an address.
@@ -80,6 +80,7 @@ pub(super) struct CycleAccumulator {
     pub(super) rate_limited: HashSet<String>,
     pub(super) touched_accounts: HashSet<DigitalAssetAccountId>,
     pub(super) coverage_invalidated_accounts: HashSet<DigitalAssetAccountId>,
+    failure_counts: BTreeMap<&'static str, u32>,
     pub(super) failure_error: Option<SyncErrorMessage>,
     pub(super) bitcoin_history_repair_failure_error: Option<SyncErrorMessage>,
     pub(super) is_first_attempt: bool,
@@ -99,6 +100,7 @@ impl CycleAccumulator {
             rate_limited: HashSet::new(),
             touched_accounts: HashSet::new(),
             coverage_invalidated_accounts: HashSet::new(),
+            failure_counts: BTreeMap::new(),
             failure_error: None,
             bitcoin_history_repair_failure_error: None,
             is_first_attempt: true,
@@ -123,6 +125,8 @@ impl CycleAccumulator {
         bitcoin_history_repair_owned: bool,
     ) {
         self.addresses_failed = self.addresses_failed.saturating_add(1);
+        let count = self.failure_counts.entry(error.log_category()).or_default();
+        *count = count.saturating_add(1);
         let error = SyncErrorMessage::sanitize(error.to_string());
         if self.failure_error.is_none() {
             self.failure_error = Some(error.clone());
@@ -166,7 +170,7 @@ impl CycleAccumulator {
         &mut self,
         user_id: UserId,
         account_id: DigitalAssetAccountId,
-        observed_at: DateTime<Utc>,
+        observed_at: Timestamp,
     ) -> Result<(), DbError> {
         if !self.touched_accounts.remove(&account_id) {
             return Ok(());
@@ -206,6 +210,7 @@ impl CycleAccumulator {
             pagination_cache_hits: 0,
             total_api_calls: 0,
             rate_limited,
+            failure_counts: self.failure_counts,
             failure_error: self.failure_error,
             bitcoin_history_repair_failure_error: self.bitcoin_history_repair_failure_error,
             schedule_hint: default_user_transaction_monitor_schedule_hint(),
@@ -258,7 +263,6 @@ impl CycleAccumulatorSnapshot {
 #[derive(Debug, Clone)]
 pub(super) struct AccountSyncLogSummary {
     pub(super) account_id: DigitalAssetAccountId,
-    account_label: String,
     asset_id: SyncedAssetId,
     network: Network,
     started_at: Instant,
@@ -276,7 +280,6 @@ pub(super) struct AccountSyncLogSummary {
 impl AccountSyncLogSummary {
     pub(super) fn from_first_delta(
         account_id: DigitalAssetAccountId,
-        account_label: String,
         asset_id: SyncedAssetId,
         network: Network,
         started_at: Instant,
@@ -285,7 +288,6 @@ impl AccountSyncLogSummary {
     ) -> Self {
         Self {
             account_id,
-            account_label,
             asset_id,
             network,
             started_at,
@@ -323,16 +325,6 @@ impl AccountSyncLogSummary {
     }
 }
 
-pub(super) fn account_label_for_log(
-    account_labels: &HashMap<DigitalAssetAccountId, String>,
-    account_id: DigitalAssetAccountId,
-) -> String {
-    account_labels
-        .get(&account_id)
-        .cloned()
-        .unwrap_or_else(|| "Unknown account".to_string())
-}
-
 pub(super) fn log_account_sync_completed(run: RunContext<'_>, summary: &AccountSyncLogSummary) {
     let duration_ms_u128 = summary
         .completed_at
@@ -362,7 +354,6 @@ pub(super) fn log_account_sync_completed(run: RunContext<'_>, summary: &AccountS
             user_id = %run.user_id,
             run_id = %run.run_id,
             account_id = %summary.account_id,
-            account_label = %summary.account_label,
             asset = %asset,
             addresses_synced = summary.addresses_synced,
             addresses_skipped = summary.addresses_skipped,
@@ -379,7 +370,7 @@ pub(super) fn mark_sync_failure(
     run: RunContext<'_>,
     address_id: DigitalAssetAddressId,
     error: &UserTransactionMonitorError,
-    completed_at: DateTime<Utc>,
+    completed_at: Timestamp,
 ) {
     let sync_error = SyncErrorMessage::sanitize(error.to_string());
     if mark_address_sync_completed_failure(
@@ -402,12 +393,10 @@ mod tests {
     use super::super::context::SyncIterationResult;
     use super::*;
     use crate::transactions::ChainTipHeight;
-    use chrono::{DateTime, TimeZone, Utc};
+    use jiff::Timestamp;
 
-    fn test_utc_now() -> DateTime<Utc> {
-        Utc.timestamp_opt(1_700_000_000, 0)
-            .single()
-            .expect("valid timestamp")
+    fn test_utc_now() -> Timestamp {
+        Timestamp::from_second(1_700_000_000).expect("valid timestamp")
     }
 
     #[test]

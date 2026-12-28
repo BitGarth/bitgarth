@@ -8,7 +8,7 @@ use super::types::{
 };
 use crate::models::UserId;
 use crate::wallets::{AddressScheme, RawAccountIndex, RawExtendedPubkey, RawMasterFingerprint};
-use chrono::Utc;
+use jiff::Timestamp;
 use std::{future::Future, pin::Pin, sync::Mutex};
 
 /// Thread-safe log storage for debug panel.
@@ -107,7 +107,7 @@ fn log(level: &str, message: &str, data: Option<String>) {
     let data_for_tracing = data.clone();
 
     let entry = LogEntry {
-        timestamp: Utc::now().to_rfc3339(),
+        timestamp: crate::timestamps::rfc3339(Timestamp::now()),
         level: level.to_string(),
         message: message.to_string(),
         data,

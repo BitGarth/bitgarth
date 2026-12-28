@@ -129,7 +129,7 @@ mod tests {
     use crate::db::test_fixtures::{setup_test_user, unique_user_id, wallet_label};
     use crate::db::user_db::with_user_db_mut;
     use crate::wallets::{IdentitySource, WalletAccountId};
-    use chrono::Utc;
+    use jiff::Timestamp;
     use rusqlite::params;
 
     #[test]
@@ -140,7 +140,7 @@ mod tests {
         let wallet_id = WalletId::new();
         let native_account_id = crate::wallets::DigitalAssetAccountId::new();
         let manual_account_id = WalletAccountId::new();
-        let now = Utc::now().to_rfc3339();
+        let now = crate::timestamps::rfc3339(Timestamp::now());
         let wallet = wallet_label("Shared Labels");
 
         with_user_db_mut(user_id, |conn| -> Result<(), DbError> {

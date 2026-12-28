@@ -1634,9 +1634,9 @@ fn capacity_summary_unknown_tier_no_next() {
 fn manual_asset_search_response_includes_synced_catalog_assets_and_dedupes_coingecko() {
     let _runtime = crate::db::acquire_test_runtime().expect("test runtime should initialize");
     let conn = crate::db::initialize_prices_db().expect("prices db should initialize");
-    let retrieved_at = chrono::DateTime::parse_from_rfc3339("2026-06-08T12:00:00Z")
-        .expect("timestamp")
-        .with_timezone(&chrono::Utc);
+    let retrieved_at = "2026-06-08T12:00:00Z"
+        .parse::<jiff::Timestamp>()
+        .expect("timestamp");
     crate::db::replace_or_upsert_coingecko_catalog_rows(
         &conn,
         &[crate::db::CoinGeckoCatalogUpsert {
@@ -1708,9 +1708,9 @@ fn manual_asset_catalog_total_includes_synced_catalog_assets() {
 fn manual_asset_search_response_filters_whole_unsynced_catalog_from_coingecko_rows() {
     let _runtime = crate::db::acquire_test_runtime().expect("test runtime should initialize");
     let conn = crate::db::initialize_prices_db().expect("prices db should initialize");
-    let retrieved_at = chrono::DateTime::parse_from_rfc3339("2026-06-08T12:00:00Z")
-        .expect("timestamp")
-        .with_timezone(&chrono::Utc);
+    let retrieved_at = "2026-06-08T12:00:00Z"
+        .parse::<jiff::Timestamp>()
+        .expect("timestamp");
     crate::db::replace_or_upsert_coingecko_catalog_rows(
         &conn,
         &[crate::db::CoinGeckoCatalogUpsert {
@@ -1742,9 +1742,9 @@ fn manual_asset_search_response_filters_whole_unsynced_catalog_from_coingecko_ro
 fn manual_asset_search_response_includes_seeded_coingecko_catalog_rows_after_local_rows() {
     let _runtime = crate::db::acquire_test_runtime().expect("test runtime should initialize");
     let conn = crate::db::initialize_prices_db().expect("prices db should initialize");
-    let retrieved_at = chrono::DateTime::parse_from_rfc3339("2026-06-08T12:00:00Z")
-        .expect("timestamp")
-        .with_timezone(&chrono::Utc);
+    let retrieved_at = "2026-06-08T12:00:00Z"
+        .parse::<jiff::Timestamp>()
+        .expect("timestamp");
     crate::db::replace_or_upsert_coingecko_catalog_rows(
         &conn,
         &[
@@ -1800,9 +1800,9 @@ fn manual_asset_search_response_includes_seeded_coingecko_catalog_rows_after_loc
 fn manual_asset_search_response_reports_true_match_total_beyond_cap() {
     let _runtime = crate::db::acquire_test_runtime().expect("test runtime should initialize");
     let conn = crate::db::initialize_prices_db().expect("prices db should initialize");
-    let retrieved_at = chrono::DateTime::parse_from_rfc3339("2026-06-08T12:00:00Z")
-        .expect("timestamp")
-        .with_timezone(&chrono::Utc);
+    let retrieved_at = "2026-06-08T12:00:00Z"
+        .parse::<jiff::Timestamp>()
+        .expect("timestamp");
     // Seed 25 CoinGecko-only rows whose names all start with "zztoken".
     let rows: Vec<crate::db::CoinGeckoCatalogUpsert> = (0..25)
         .map(|i| crate::db::CoinGeckoCatalogUpsert {

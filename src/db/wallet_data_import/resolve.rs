@@ -11,7 +11,7 @@ use crate::wallets::{
     ACCOUNT_LABEL_MAX_LENGTH, AccountKind, AddressScheme, Label, LabelKey, Network, SyncedAssetId,
     ValidatedMasterFingerprint, WALLET_LABEL_MAX_LENGTH, WalletAccountId, WalletId,
 };
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{Timestamp, civil::Date};
 use rusqlite::{OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
@@ -59,7 +59,7 @@ pub(super) struct ImportState {
     pub(super) hd_key_lookup: HashMap<HdKeyLookupKey, WalletAccountId>,
     pub(super) address_lookup: HashMap<AddressLookupKey, WalletAccountId>,
     pub(super) manual_account_lookup: HashMap<ManualAccountLookupKey, WalletAccountId>,
-    pub(super) manual_asset_assertion_dates: HashMap<WalletAccountId, HashSet<NaiveDate>>,
+    pub(super) manual_asset_assertion_dates: HashMap<WalletAccountId, HashSet<Date>>,
 }
 
 impl ImportState {
@@ -92,8 +92,8 @@ fn parse_wallet_account_id(
     })
 }
 
-fn parse_date(value: &str, field_name: &str) -> Result<NaiveDate, WalletDataImportDbError> {
-    NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|err| {
+fn parse_date(value: &str, field_name: &str) -> Result<Date, WalletDataImportDbError> {
+    Date::strptime("%Y-%m-%d", value).map_err(|err| {
         WalletDataImportDbError::Internal(format!("Invalid {field_name} in DB: {err}"))
     })
 }
@@ -437,7 +437,7 @@ pub(super) fn load_import_state(
         }
     }
 
-    let mut manual_asset_assertion_dates = HashMap::<WalletAccountId, HashSet<NaiveDate>>::new();
+    let mut manual_asset_assertion_dates = HashMap::<WalletAccountId, HashSet<Date>>::new();
     {
         let mut stmt = tx
             .prepare(
@@ -565,7 +565,7 @@ pub(super) fn resolve_or_create_wallet_id(
     tx: &rusqlite::Transaction<'_>,
     state: &mut ImportState,
     imported_wallet: &ParsedImportedWallet,
-    now: DateTime<Utc>,
+    now: Timestamp,
     result: &mut WalletDataImportResult,
 ) -> Result<WalletId, WalletDataImportDbError> {
     if let Some(fingerprint) = imported_wallet.master_fingerprint.as_ref()
@@ -714,8 +714,8 @@ pub(super) fn resolve_or_create_native_account(
     state: &mut ImportState,
     wallet_id: WalletId,
     account: &ParsedImportedNativeAccount,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    created_at: Timestamp,
+    updated_at: Timestamp,
     result: &mut WalletDataImportResult,
 ) -> Result<ResolvedNativeAccount, WalletDataImportDbError> {
     let candidates = resolve_native_account_candidates(account, state)?;
@@ -814,8 +814,8 @@ pub(super) fn resolve_or_create_manual_account(
     state: &mut ImportState,
     wallet_id: WalletId,
     account: &ParsedImportedManualAccount,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    created_at: Timestamp,
+    updated_at: Timestamp,
 ) -> Result<WalletAccountId, WalletDataImportDbError> {
     let lookup_key = ManualAccountLookupKey {
         wallet_id,

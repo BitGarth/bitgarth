@@ -21,8 +21,8 @@ use crate::settings::SettingsState;
 use crate::transactions::AccountSyncSnapshot;
 use crate::wallets::{SyncedAssetId, WalletId};
 use crate::{AuthState, BannerState};
-use chrono::Utc;
 use dioxus::prelude::*;
+use jiff::Timestamp;
 use std::collections::HashSet;
 
 #[component]
@@ -117,7 +117,7 @@ pub(super) fn WalletsSection(
                     account_sync_state
                         .set(build_account_sync_state_map(&previous_states, snapshots));
                     global_sync_in_progress.set(has_running_sync);
-                    account_sync_now.set(Some(Utc::now()));
+                    account_sync_now.set(Some(Timestamp::now()));
                 }
                 Err(err) => {
                     if err.is_unauthorized() {

@@ -27,7 +27,7 @@ use crate::project_paths::ensure_dir_exists;
 use crate::wallets::{
     Network, SyncedAssetId, WalletAccountId, display_account_label, display_wallet_label,
 };
-use chrono::{Datelike, NaiveDate};
+use jiff::civil::Date;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -695,7 +695,7 @@ fn export_history_cap(
     user_id: UserId,
 ) -> Result<crate::transactions::TransactionCount, ExportEngineError> {
     let entitlements =
-        crate::payments::entitlements::load_feature_entitlements(user_id, chrono::Utc::now())?;
+        crate::payments::entitlements::load_feature_entitlements(user_id, jiff::Timestamp::now())?;
     Ok(crate::transactions::TransactionCount::from_u32(
         entitlements.historical_backfill_transactions_per_account,
     ))
@@ -777,7 +777,9 @@ fn prepare_account_transactions_for_export(
         && transactions
             .iter()
             .filter_map(|transaction| match transaction {
-                ExportAccountTransaction::Native(native) => Some(native.occurred_at.year()),
+                ExportAccountTransaction::Native(native) => {
+                    Some(native.occurred_at.to_zoned(jiff::tz::TimeZone::UTC).year())
+                }
                 ExportAccountTransaction::ManualAssertion(_) => None,
             })
             .any(|year| {
@@ -1339,7 +1341,11 @@ fn partition_account_transactions_by_year(
 }
 
 fn transaction_year(transaction: &AggregatedAccountTransaction) -> String {
-    transaction.occurred_at.year().to_string()
+    transaction
+        .occurred_at
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .year()
+        .to_string()
 }
 
 fn export_transaction_year(transaction: &ExportAccountTransaction) -> String {
@@ -1434,7 +1440,7 @@ fn custom_year_opening_balance(
     year: &str,
 ) -> Result<Option<UnsignedAmount>, ExportEngineError> {
     let year = parse_export_year(year)?;
-    let boundary = NaiveDate::from_ymd_opt(year, 1, 1).ok_or_else(|| {
+    let boundary = Date::new(year, 1, 1).ok().ok_or_else(|| {
         ExportEngineError::Invariant(format!(
             "Invalid custom export opening year boundary: {year}"
         ))
@@ -1447,7 +1453,7 @@ fn custom_year_closing_balance(
     year: &str,
 ) -> Result<Option<UnsignedAmount>, ExportEngineError> {
     let year = parse_export_year(year)?;
-    let boundary = NaiveDate::from_ymd_opt(year, 12, 31).ok_or_else(|| {
+    let boundary = Date::new(year, 12, 31).ok().ok_or_else(|| {
         ExportEngineError::Invariant(format!(
             "Invalid custom export closing year boundary: {year}"
         ))
@@ -1455,14 +1461,14 @@ fn custom_year_closing_balance(
     custom_balance_on_or_before(transactions, boundary)
 }
 
-fn parse_export_year(year: &str) -> Result<i32, ExportEngineError> {
-    year.parse::<i32>()
+fn parse_export_year(year: &str) -> Result<i16, ExportEngineError> {
+    year.parse::<i16>()
         .map_err(|err| ExportEngineError::Invariant(format!("Invalid export year {year}: {err}")))
 }
 
 fn custom_balance_on_or_before(
     transactions: &[ExportAccountTransaction],
-    boundary: NaiveDate,
+    boundary: Date,
 ) -> Result<Option<UnsignedAmount>, ExportEngineError> {
     for transaction in transactions.iter().rev() {
         match transaction {
@@ -1937,33 +1943,26 @@ fn replace_export_root_atomically(
 mod test_helpers {
     use super::*;
     use crate::transactions::AccountTransactionDirection;
-    use chrono::TimeZone;
 
-    pub(super) fn fixed_time(day: u32, hour: u32) -> chrono::DateTime<chrono::Utc> {
-        chrono::Utc
-            .with_ymd_and_hms(2026, 2, day, hour, 0, 0)
-            .single()
+    pub(super) fn fixed_time(day: i8, hour: i8) -> jiff::Timestamp {
+        jiff::tz::Offset::UTC
+            .to_timestamp(jiff::civil::datetime(2026, 2, day, hour, 0, 0, 0))
             .expect("valid fixed timestamp")
     }
 
-    pub(super) fn fixed_time_in_year(
-        year: i32,
-        day: u32,
-        hour: u32,
-    ) -> chrono::DateTime<chrono::Utc> {
-        chrono::Utc
-            .with_ymd_and_hms(year, 2, day, hour, 0, 0)
-            .single()
+    pub(super) fn fixed_time_in_year(year: i16, day: i8, hour: i8) -> jiff::Timestamp {
+        jiff::tz::Offset::UTC
+            .to_timestamp(jiff::civil::datetime(year, 2, day, hour, 0, 0, 0))
             .expect("valid fixed timestamp")
     }
 
-    pub(super) fn same_dt() -> chrono::DateTime<chrono::Utc> {
+    pub(super) fn same_dt() -> jiff::Timestamp {
         fixed_time(1, 0)
     }
 
     #[derive(Clone, Copy)]
     pub(super) struct NativeTxOrder {
-        pub(super) occurred_at: chrono::DateTime<chrono::Utc>,
+        pub(super) occurred_at: jiff::Timestamp,
         pub(super) block_height: Option<i64>,
         pub(super) nonce: Option<i64>,
         pub(super) min_transfer_index: Option<i64>,
@@ -2206,7 +2205,7 @@ mod pure_tests {
             native_tx(account_id, "b", -50, 50, Some(2), None),
             ExportAccountTransaction::ManualAssertion(CustomBalanceAssertionRenderRow {
                 assertion_id: "api-balance".to_string(),
-                asserted_on: NaiveDate::from_ymd_opt(2026, 2, 1).expect("valid date"),
+                asserted_on: Date::new(2026, 2, 1).expect("valid date"),
                 asserted_balance: UnsignedAmount::from_u128(50),
                 note: Some("provider balance sync".to_string()),
                 source: BalanceAssertionSource::Api,
@@ -2253,7 +2252,7 @@ mod pure_tests {
             ),
             ExportAccountTransaction::ManualAssertion(CustomBalanceAssertionRenderRow {
                 assertion_id: "api-balance".to_string(),
-                asserted_on: NaiveDate::from_ymd_opt(2026, 2, 1).expect("valid date"),
+                asserted_on: Date::new(2026, 2, 1).expect("valid date"),
                 asserted_balance: UnsignedAmount::from_u128(50),
                 note: Some("provider balance sync".to_string()),
                 source: BalanceAssertionSource::Api,
@@ -2300,9 +2299,7 @@ mod pure_tests {
             "2024-10-17T13:04:00Z",
         ]) {
             if let ExportAccountTransaction::Native(native) = transaction {
-                native.occurred_at = chrono::DateTime::parse_from_rfc3339(time)
-                    .expect("fixture time")
-                    .with_timezone(&chrono::Utc);
+                native.occurred_at = time.parse::<jiff::Timestamp>().expect("fixture time");
             }
         }
         prepare_account_transactions_for_export(account_id, &mut transactions, true, false)
@@ -2335,9 +2332,7 @@ mod pure_tests {
             .zip(["2025-01-01T00:00:01Z", "2024-12-31T23:59:59Z"])
         {
             if let ExportAccountTransaction::Native(native) = transaction {
-                native.occurred_at = chrono::DateTime::parse_from_rfc3339(time)
-                    .expect("fixture time")
-                    .with_timezone(&chrono::Utc);
+                native.occurred_at = time.parse::<jiff::Timestamp>().expect("fixture time");
             }
         }
         prepare_account_transactions_for_export(account_id, &mut transactions, true, false)
@@ -2679,7 +2674,7 @@ mod tests {
         address_id: crate::wallets::DigitalAssetAddressId,
         confirmed_tx_count: u32,
         complete_height: i64,
-        observed_at: chrono::DateTime<chrono::Utc>,
+        observed_at: jiff::Timestamp,
     ) {
         let run_id = crate::transactions::TransactionSyncRunId::new();
         crate::db::mark_account_integration_sync_started(
@@ -2818,8 +2813,8 @@ mod tests {
         assert_eq!(closing, UnsignedAmount::from_u128(150));
     }
 
-    fn insert_test_user(user_id: UserId, username: &str, timestamp: chrono::DateTime<chrono::Utc>) {
-        let normalized_timestamp = timestamp.format("%Y-%m-%d %H:%M:%S").to_string();
+    fn insert_test_user(user_id: UserId, username: &str, timestamp: jiff::Timestamp) {
+        let normalized_timestamp = timestamp.strftime("%Y-%m-%d %H:%M:%S").to_string();
         with_db(|conn| {
             conn.execute(
                 "INSERT OR REPLACE INTO users (user_id, username, created_at, updated_at) VALUES (?1, ?2, ?3, ?4)",
@@ -2884,9 +2879,9 @@ mod tests {
         connection: &rusqlite::Connection,
         wallet_id: WalletId,
         label: &Label,
-        now: chrono::DateTime<chrono::Utc>,
+        now: jiff::Timestamp,
     ) {
-        let timestamp = now.to_rfc3339();
+        let timestamp = crate::timestamps::rfc3339(now);
         connection
             .execute(
                 "INSERT INTO wallets
@@ -2910,7 +2905,7 @@ mod tests {
         user_id: UserId,
         wallet_id: WalletId,
         unit_code: &str,
-        now: chrono::DateTime<chrono::Utc>,
+        now: jiff::Timestamp,
     ) -> crate::wallets::AddManualAssetAccountResponse {
         let account_id = WalletAccountId::new();
         let validated_unit = ValidatedManualAssetUnitCode::parse(unit_code)
@@ -2918,7 +2913,7 @@ mod tests {
         let label_text = format!("{} Account 1", validated_unit.as_str());
         let label = Label::parse_with_limit(&label_text, ACCOUNT_LABEL_MAX_LENGTH)
             .expect("test custom account label should parse");
-        let timestamp = now.to_rfc3339();
+        let timestamp = crate::timestamps::rfc3339(now);
         with_user_db_mut_for_test(user_id, |conn| {
             conn.execute(
                 "INSERT INTO manual_asset_accounts
@@ -2957,10 +2952,10 @@ mod tests {
     fn add_manual_assertion(
         user_id: UserId,
         account_id: WalletAccountId,
-        asserted_on: NaiveDate,
+        asserted_on: Date,
         balance: &str,
         note: Option<&str>,
-        now: chrono::DateTime<chrono::Utc>,
+        now: jiff::Timestamp,
     ) {
         let literal = ValidatedManualAssetBalanceLiteral::parse(balance)
             .expect("custom balance literal should validate");
@@ -2969,8 +2964,8 @@ mod tests {
         )
         .expect("custom assertion note should validate");
         let assertion_id = crate::wallets::ManualAssetBalanceAssertionId::new();
-        let timestamp = now.to_rfc3339();
-        let asserted_on_text = asserted_on.format("%Y-%m-%d").to_string();
+        let timestamp = crate::timestamps::rfc3339(now);
+        let asserted_on_text = asserted_on.strftime("%Y-%m-%d").to_string();
         let note_text = note_value.as_ref().map(|n| n.as_str().to_string());
         let stored_scale = ManualAssetDisplayScale::from_u8(2);
         let balance_amount = literal
@@ -3024,9 +3019,9 @@ mod tests {
         connection: &rusqlite::Connection,
         address_id: impl std::fmt::Display,
         balance: UnsignedAmount,
-        timestamp: chrono::DateTime<chrono::Utc>,
+        timestamp: jiff::Timestamp,
     ) {
-        let timestamp = timestamp.to_rfc3339();
+        let timestamp = crate::timestamps::rfc3339(timestamp);
         let hi = i64::try_from(balance.value() / crate::amounts::GLOBAL_SPLIT_DIVISOR as u128)
             .expect("test balance high part should fit i64");
         let lo = i64::try_from(balance.value() % crate::amounts::GLOBAL_SPLIT_DIVISOR as u128)
@@ -3163,7 +3158,7 @@ mod tests {
             .execute(
                 "UPDATE transaction_sync_state SET last_completed_at = ?1 WHERE address_id = ?2",
                 params![
-                    fixed_time(21, 10).to_rfc3339(),
+                    crate::timestamps::rfc3339(fixed_time(21, 10)),
                     response.address_id.to_string()
                 ],
             )
@@ -4175,7 +4170,7 @@ mod tests {
         add_manual_assertion(
             user_id,
             account.account_id,
-            NaiveDate::from_ymd_opt(2026, 2, 10).expect("valid date"),
+            Date::new(2026, 2, 10).expect("valid date"),
             "1.25",
             Some(" corrected;\nmanual snapshot "),
             now,
@@ -4183,7 +4178,7 @@ mod tests {
         add_manual_assertion(
             user_id,
             account.account_id,
-            NaiveDate::from_ymd_opt(2026, 2, 20).expect("valid date"),
+            Date::new(2026, 2, 20).expect("valid date"),
             "2.00",
             None,
             now,
@@ -4191,7 +4186,7 @@ mod tests {
         add_manual_assertion(
             user_id,
             account.account_id,
-            NaiveDate::from_ymd_opt(2027, 3, 1).expect("valid date"),
+            Date::new(2027, 3, 1).expect("valid date"),
             "0",
             None,
             now,
@@ -4344,7 +4339,7 @@ mod tests {
         add_manual_assertion(
             user_id,
             account.account_id,
-            NaiveDate::from_ymd_opt(2026, 2, 10).expect("valid date"),
+            Date::new(2026, 2, 10).expect("valid date"),
             "1.25",
             None,
             now,
@@ -4352,7 +4347,7 @@ mod tests {
         add_manual_assertion(
             user_id,
             account.account_id,
-            NaiveDate::from_ymd_opt(2027, 3, 1).expect("valid date"),
+            Date::new(2027, 3, 1).expect("valid date"),
             "2.00",
             None,
             now,
@@ -4422,7 +4417,7 @@ mod tests {
         add_manual_assertion(
             user_id,
             account.account_id,
-            NaiveDate::from_ymd_opt(2026, 2, 10).expect("valid date"),
+            Date::new(2026, 2, 10).expect("valid date"),
             "1.0",
             None,
             now,
@@ -4430,7 +4425,7 @@ mod tests {
         add_manual_assertion(
             user_id,
             account.account_id,
-            NaiveDate::from_ymd_opt(2026, 2, 20).expect("valid date"),
+            Date::new(2026, 2, 20).expect("valid date"),
             "3.0",
             None,
             now,
@@ -4462,7 +4457,7 @@ mod tests {
         add_manual_assertion(
             user_id,
             account.account_id,
-            NaiveDate::from_ymd_opt(2026, 2, 15).expect("valid date"),
+            Date::new(2026, 2, 15).expect("valid date"),
             "1.5",
             None,
             now,

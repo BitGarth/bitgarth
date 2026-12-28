@@ -61,9 +61,9 @@ use axum_extra::extract::cookie::CookieJar;
 #[cfg(feature = "server")]
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 #[cfg(feature = "server")]
-use chrono::{DateTime, NaiveDate, Utc};
-#[cfg(feature = "server")]
 use dioxus::logger::tracing;
+#[cfg(feature = "server")]
+use jiff::{Timestamp, civil::Date};
 #[cfg(feature = "server")]
 use std::collections::{HashMap, HashSet};
 #[cfg(feature = "server")]
@@ -122,7 +122,7 @@ pub(crate) struct WalletDataExportDownloadView {
 #[cfg(feature = "server")]
 pub(crate) struct WalletDataExport {
     pub(crate) version: WalletDataExportVersion,
-    pub(crate) exported_at: chrono::DateTime<chrono::Utc>,
+    pub(crate) exported_at: jiff::Timestamp,
     pub(crate) bitgarth_version: String,
     pub(crate) wallets: Vec<WalletDataExportWallet>,
     pub(crate) settings: Option<WalletDataExportSettings>,
@@ -148,7 +148,7 @@ pub(crate) struct WalletDataExportWallet {
     pub(crate) label: String,
     pub(crate) master_fingerprint: Option<String>,
     pub(crate) identity_source: IdentitySource,
-    pub(crate) verified_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub(crate) verified_at: Option<jiff::Timestamp>,
     pub(crate) accessors: Vec<WalletDataExportAccessor>,
     pub(crate) digital_asset_accounts: Vec<WalletDataExportDigitalAssetAccount>,
     #[serde(default)]
@@ -171,7 +171,7 @@ pub(crate) struct WalletDataExportDigitalAssetAccount {
     pub(crate) network: Network,
     pub(crate) account_kind: AccountKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) created_at: Option<DateTime<Utc>>,
+    pub(crate) created_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) sync_slot: Option<WalletDataExportSyncSlot>,
     pub(crate) hd_keys: Vec<WalletDataExportHdKey>,
@@ -181,7 +181,7 @@ pub(crate) struct WalletDataExportDigitalAssetAccount {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg(feature = "server")]
 pub(crate) struct WalletDataExportSyncSlot {
-    pub(crate) selected_at: chrono::DateTime<chrono::Utc>,
+    pub(crate) selected_at: jiff::Timestamp,
     pub(crate) selected_under_tier: String,
 }
 
@@ -211,9 +211,9 @@ pub(crate) struct WalletDataExportManualAssetAccount {
     pub(crate) label: String,
     pub(crate) asset_instance_id: ManualAssetInstanceIdView,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) created_at: Option<DateTime<Utc>>,
+    pub(crate) created_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) admitted_at: Option<DateTime<Utc>>,
+    pub(crate) admitted_at: Option<Timestamp>,
     pub(crate) unit_code: String,
     pub(crate) decimal_precision: u8,
     pub(crate) symbol: Option<String>,
@@ -234,7 +234,7 @@ pub(crate) struct WalletDataExportManualAssetAccount {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg(feature = "server")]
 pub(crate) struct WalletDataExportBalanceAssertion {
-    pub(crate) asserted_on: chrono::NaiveDate,
+    pub(crate) asserted_on: jiff::civil::Date,
     pub(crate) balance_amount: String,
     pub(crate) note: Option<String>,
 }
@@ -269,14 +269,14 @@ pub(crate) struct WalletDataExportSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg(feature = "server")]
 pub(crate) struct WalletDataExportPremiumTransfer {
-    pub(crate) exported_at: chrono::DateTime<chrono::Utc>,
+    pub(crate) exported_at: jiff::Timestamp,
     pub(crate) management_secret: String,
     pub(crate) active_token: Option<String>,
     pub(crate) token_id: Option<String>,
     pub(crate) subscription_subject_id: Option<String>,
-    pub(crate) subscription_valid_until: Option<chrono::DateTime<chrono::Utc>>,
-    pub(crate) token_expires_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub(crate) token_issued_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub(crate) subscription_valid_until: Option<jiff::Timestamp>,
+    pub(crate) token_expires_at: Option<jiff::Timestamp>,
+    pub(crate) token_issued_at: Option<jiff::Timestamp>,
     pub(crate) orders: Vec<WalletDataExportPremiumOrder>,
 }
 
@@ -290,7 +290,7 @@ pub(crate) struct WalletDataExportPremiumOrder {
     #[serde(rename = "order_display_scale")]
     pub(crate) order_decimal_precision: u8,
     pub(crate) status: String,
-    pub(crate) paid_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub(crate) paid_at: Option<jiff::Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -345,8 +345,8 @@ pub(crate) struct ConfirmPremiumTransferRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PremiumTransferResultView {
     pub(crate) status: PremiumTransferStatusView,
-    pub(crate) paid_through: Option<chrono::DateTime<chrono::Utc>>,
-    pub(crate) offline_access_until: Option<chrono::DateTime<chrono::Utc>>,
+    pub(crate) paid_through: Option<jiff::Timestamp>,
+    pub(crate) offline_access_until: Option<jiff::Timestamp>,
     pub(crate) message: Option<String>,
 }
 
@@ -484,8 +484,8 @@ struct WalletDataManualAssetAccountExportSource {
     wallet_id: WalletId,
     label: String,
     asset_instance_id: ManualAssetInstanceIdView,
-    created_at: DateTime<Utc>,
-    admitted_at: DateTime<Utc>,
+    created_at: Timestamp,
+    admitted_at: Timestamp,
     unit_code: String,
     decimal_precision: u8,
     symbol: Option<String>,
@@ -502,14 +502,14 @@ struct WalletDataManualAssetAccountExportSource {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WalletDataManualAssertionExportSource {
     account_id: WalletAccountId,
-    asserted_on: NaiveDate,
+    asserted_on: Date,
     asserted_balance: UnsignedAmount,
     note: Option<String>,
 }
 
 #[cfg(feature = "server")]
 struct WalletDataExportBuildInput<'a> {
-    exported_at: DateTime<Utc>,
+    exported_at: Timestamp,
     bitgarth_version: &'a str,
     username: &'a str,
     wallets: Vec<WalletWithDetails>,
@@ -739,11 +739,11 @@ fn load_wallet_data_export_counts(
 }
 
 #[cfg(feature = "server")]
-fn wallet_data_file_name(username: &str, exported_at: DateTime<Utc>) -> String {
+fn wallet_data_file_name(username: &str, exported_at: Timestamp) -> String {
     format!(
         "bitgarth-walletdata-{}-{}.zip",
         username,
-        exported_at.format("%Y%m%d")
+        exported_at.strftime("%Y%m%d")
     )
 }
 
@@ -1233,7 +1233,7 @@ fn build_wallet_data_export_payload_view(
         date_time_format: s.date_time_format.map(|f| f.code().to_string()),
         number_format: s.number_format.map(|f| f.code().to_string()),
         currency: s.currency.map(|c| c.code().to_string()),
-        timezone: s.timezone.map(|t| t.name()),
+        timezone: s.timezone.map(|t| t.to_string()),
         session_duration: s.session_duration.map(|d| d.code()),
         mempool_base_url: s.mempool_base_url.map(|u| u.as_str().to_string()),
         etherscan_base_url: s.etherscan_base_url.map(|u| u.as_str().to_string()),
@@ -1286,7 +1286,7 @@ fn premium_order_status_string(status: PaymentOrderStatus) -> String {
 #[cfg(feature = "server")]
 fn build_premium_transfer_export(
     user_id: crate::models::UserId,
-    exported_at: DateTime<Utc>,
+    exported_at: Timestamp,
 ) -> Result<WalletDataExportPremiumTransfer, ExportError> {
     let subject = crate::db::payments::load_payment_subject(user_id)
         .map_err(|err| {
@@ -1487,14 +1487,14 @@ fn extract_imported_api_keys(payload_json: &str) -> Result<ImportedApiKeys, Expo
 #[serde(deny_unknown_fields)]
 struct RawImportedPremiumTransfer {
     #[serde(rename = "exported_at")]
-    _exported_at: Option<DateTime<Utc>>,
+    _exported_at: Option<Timestamp>,
     management_secret: String,
     active_token: Option<String>,
     token_id: Option<String>,
     subscription_subject_id: Option<String>,
-    subscription_valid_until: Option<DateTime<Utc>>,
-    token_expires_at: Option<DateTime<Utc>>,
-    token_issued_at: Option<DateTime<Utc>>,
+    subscription_valid_until: Option<Timestamp>,
+    token_expires_at: Option<Timestamp>,
+    token_issued_at: Option<Timestamp>,
     #[serde(default)]
     orders: Vec<RawImportedPremiumOrder>,
 }
@@ -1510,7 +1510,7 @@ struct RawImportedPremiumOrder {
     #[serde(rename = "order_display_scale")]
     order_decimal_precision: u8,
     status: PaymentOrderStatus,
-    paid_at: Option<DateTime<Utc>>,
+    paid_at: Option<Timestamp>,
 }
 
 #[cfg(feature = "server")]
@@ -1767,11 +1767,11 @@ pub(crate) struct DownloadHledgerRequest {
         all(test, not(bitgarth_db_unit_only))
     )
 ))]
-fn hledger_zip_file_name(owner_directory_segment: &str, exported_at: DateTime<Utc>) -> String {
+fn hledger_zip_file_name(owner_directory_segment: &str, exported_at: Timestamp) -> String {
     format!(
         "bitgarth-hledger-{}-{}.zip",
         owner_directory_segment,
-        exported_at.format("%Y%m%d")
+        exported_at.strftime("%Y%m%d")
     )
 }
 
@@ -1875,7 +1875,7 @@ pub(crate) async fn download_hledger(
         }
     };
 
-    let exported_at = Utc::now();
+    let exported_at = Timestamp::now();
     let file_name = hledger_zip_file_name(&owner_directory_segment, exported_at);
 
     #[cfg(test)]
@@ -2045,7 +2045,7 @@ fn export_wallet_archive(
         ExportError::Internal(format!("Failed to load username for wallet-data export: {err}"))
     })?;
 
-    let exported_at = Utc::now();
+    let exported_at = Timestamp::now();
     let password = match (encrypted, password) {
         (true, Some(password)) if !password.is_empty() => Some(Zeroizing::new(password)),
         (true, _) => {
@@ -2188,7 +2188,7 @@ fn apply_import_settings(user_id: crate::models::UserId, settings: &WalletDataIm
     if let Some(ref tz_str) = settings.timezone {
         match tz_str.parse() {
             Ok(tz) => {
-                if let Err(err) = save_timezone(user_id, crate::models::UserTimezone(tz)) {
+                if let Err(err) = save_timezone(user_id, tz) {
                     tracing::warn!(user_id = %user_id, error = %err, "imports: failed to apply imported timezone setting");
                 }
             }
@@ -2291,7 +2291,7 @@ fn import_wallet_records(
     user_id: crate::models::UserId,
     payload_json: &str,
 ) -> Result<WalletDataImportResult, ExportError> {
-    let import_started_at = Utc::now();
+    let import_started_at = Timestamp::now();
     let entitlements =
         crate::payments::entitlements::load_feature_entitlements(user_id, import_started_at)
             .map_err(|err| ExportError::Internal(format!("Failed to load entitlements: {err}")))?;
@@ -2368,7 +2368,7 @@ pub(crate) async fn import_wallet_data(
                 crate::db::payments::upsert_imported_payment_order_history(
                     user_id,
                     &pending_transfer.orders,
-                    Utc::now(),
+                    Timestamp::now(),
                 )
                 .map_err(|err| {
                     tracing::error!(user_id = %user_id, error = %err, "imports: failed to persist imported premium order history");
@@ -2379,7 +2379,7 @@ pub(crate) async fn import_wallet_data(
                 let pending_id = crate::db::payments::insert_pending_premium_transfer(
                     user_id,
                     &pending_transfer.pending_transfer,
-                    Utc::now(),
+                    Timestamp::now(),
                 )
                 .map_err(|err| {
                     tracing::error!(user_id = %user_id, error = %err, "imports: failed to persist pending premium transfer");
@@ -2476,7 +2476,7 @@ pub(crate) async fn confirm_premium_transfer(
         ExportError::Internal,
     )?;
     let user_id = initialized_session.session.user_id;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let pending = crate::db::payments::load_pending_premium_transfer(
         user_id,
         &request.pending_transfer_id,
@@ -2527,7 +2527,7 @@ pub(crate) async fn confirm_premium_transfer(
                 retryable,
                 &error_code,
                 &error.to_string(),
-                Utc::now(),
+                Timestamp::now(),
             )
             .map_err(|err| {
                 tracing::error!(user_id = %user_id, error = %err, "exports: failed to mark premium transfer failure");
@@ -2546,7 +2546,7 @@ pub(crate) async fn confirm_premium_transfer(
     let verified = match crate::payments::keys::verify_premium_token(
         &premium_access_token,
         subject.entitlement_holder_id,
-        Utc::now(),
+        Timestamp::now(),
     ) {
         Ok(verified) => verified,
         Err(error) => {
@@ -2556,7 +2556,7 @@ pub(crate) async fn confirm_premium_transfer(
                     false,
                     "token_verification_failed",
                     &error.to_string(),
-                    Utc::now(),
+                    Timestamp::now(),
                 )
                 .map_err(|err| {
                     tracing::error!(user_id = %user_id, error = %err, "exports: failed to mark premium transfer token failure");
@@ -2580,7 +2580,7 @@ pub(crate) async fn confirm_premium_transfer(
             false,
             "token_metadata_mismatch",
             "Central transfer token metadata did not match signed claims",
-            Utc::now(),
+            Timestamp::now(),
         )
         .map_err(|err| {
             tracing::error!(user_id = %user_id, error = %err, "exports: failed to mark premium transfer metadata failure");
@@ -2594,17 +2594,17 @@ pub(crate) async fn confirm_premium_transfer(
         ));
     }
 
-    crate::db::payments::update_payment_management_secret(user_id, &new_management_secret, Utc::now())
+    crate::db::payments::update_payment_management_secret(user_id, &new_management_secret, Timestamp::now())
         .map_err(|err| {
             tracing::error!(user_id = %user_id, error = %err, "exports: failed to store transferred management secret");
             ExportError::Internal(format!("Failed to store transferred management secret: {err}"))
         })?;
-    crate::db::payments::store_verified_premium_token(user_id, None, &verified, None, Utc::now())
+    crate::db::payments::store_verified_premium_token(user_id, None, &verified, None, Timestamp::now())
         .map_err(|err| {
             tracing::error!(user_id = %user_id, error = %err, "exports: failed to store transferred premium token");
             ExportError::Internal(format!("Failed to store transferred Premium token: {err}"))
         })?;
-    crate::db::payments::mark_pending_premium_transfer_completed(user_id, &pending.id, Utc::now())
+    crate::db::payments::mark_pending_premium_transfer_completed(user_id, &pending.id, Timestamp::now())
         .map_err(|err| {
             tracing::error!(user_id = %user_id, error = %err, "exports: failed to mark premium transfer completed");
             ExportError::Internal(format!("Failed to record completed Premium transfer: {err}"))
@@ -2638,13 +2638,12 @@ mod tests {
         WalletAccessorId, WalletAccessorSummary, WalletAccountId, WalletId, WalletSummary,
         WalletWithDetails,
     };
-    use chrono::TimeZone;
 
     const SAMPLE_ZPUB: &str = "zpub6qU5MALAB8Bscej9sTEkgSocaxvLzAYYeytsL9fXfv8W4BTykA99FNDNpftwXMGomwc2KatVrbXo4qXsdBC1DiNHCHGapas9enpPBo8y8Y4";
 
-    fn fixed_datetime() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 4, 4, 12, 0, 0)
-            .single()
+    fn fixed_datetime() -> Timestamp {
+        "2026-04-04T12:00:00Z"
+            .parse::<Timestamp>()
             .expect("fixed test datetime should be valid")
     }
 
@@ -2818,7 +2817,7 @@ mod tests {
         }];
         let manual_assertions = vec![WalletDataManualAssertionExportSource {
             account_id: manual_account_id,
-            asserted_on: NaiveDate::from_ymd_opt(2026, 3, 1).expect("date should parse"),
+            asserted_on: Date::new(2026, 3, 1).expect("date should parse"),
             asserted_balance: UnsignedAmount::from_u128(15_000_000_000),
             note: Some("Post-epoch snapshot".to_string()),
         }];
@@ -3171,13 +3170,13 @@ mod tests {
         let manual_assertions = vec![
             WalletDataManualAssertionExportSource {
                 account_id: manual_account_id,
-                asserted_on: NaiveDate::from_ymd_opt(2026, 3, 1).expect("date should parse"),
+                asserted_on: Date::new(2026, 3, 1).expect("date should parse"),
                 asserted_balance: UnsignedAmount::from_u128(15_000_000_000),
                 note: Some("Post-epoch snapshot".to_string()),
             },
             WalletDataManualAssertionExportSource {
                 account_id: WalletAccountId::new(),
-                asserted_on: NaiveDate::from_ymd_opt(2026, 3, 2).expect("date should parse"),
+                asserted_on: Date::new(2026, 3, 2).expect("date should parse"),
                 asserted_balance: UnsignedAmount::from_u128(1),
                 note: None,
             },
@@ -3283,7 +3282,7 @@ mod tests {
         }];
         let manual_assertions = vec![WalletDataManualAssertionExportSource {
             account_id: manual_account_id,
-            asserted_on: NaiveDate::from_ymd_opt(2026, 3, 1).expect("date should parse"),
+            asserted_on: Date::new(2026, 3, 1).expect("date should parse"),
             asserted_balance: UnsignedAmount::from_u128(15_000_000),
             note: Some("Supported snapshot".to_string()),
         }];
@@ -3370,7 +3369,7 @@ mod tests {
             manual_asset_accounts: Vec::new(),
             manual_assertions: vec![WalletDataManualAssertionExportSource {
                 account_id: WalletAccountId::new(),
-                asserted_on: NaiveDate::from_ymd_opt(2026, 3, 1).expect("date should parse"),
+                asserted_on: Date::new(2026, 3, 1).expect("date should parse"),
                 asserted_balance: UnsignedAmount::from_u128(1),
                 note: None,
             }],

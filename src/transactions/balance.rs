@@ -11,7 +11,7 @@ use crate::amounts::{AmountError, UnsignedAmount};
 use crate::wallets::{
     DigitalAssetAccountId, DigitalAssetAddressId, Network, SyncedAssetId, WalletId,
 };
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,7 +59,7 @@ pub(crate) struct AccountBalanceEntry {
     pub account_id: DigitalAssetAccountId,
     pub asset_id: SyncedAssetId,
     pub network: Network,
-    pub asset_linked_at: DateTime<Utc>,
+    pub asset_linked_at: Timestamp,
     pub account_label: Option<String>,
     pub account_balance: AddressBalanceSummary,
     pub addresses: Vec<AddressBalanceEntry>,
@@ -84,7 +84,7 @@ pub(crate) struct AccountTransactionEntry {
     pub fee: Option<UnsignedAmount>,
     pub from_address: Option<TrackedAddress>,
     pub to_address: Option<TrackedAddress>,
-    pub block_time: Option<DateTime<Utc>>,
+    pub block_time: Option<Timestamp>,
 }
 
 /// Transaction counts by status for an account, computed directly from the

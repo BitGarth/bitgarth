@@ -1,7 +1,9 @@
 //! Manual asset discovery helpers backed by public CoinGecko metadata.
 //! Server-only.
 
+use super::interactive_lookups::{LookupIssue, Operation};
 use crate::integrations::coingecko::client::CoingeckoClient;
+use crate::integrations::coingecko::pacing::KeylessAccess;
 use crate::integrations::coingecko::{
     CoinGeckoCredentialMode, CoingeckoCoinDetail, CoingeckoListCoin,
 };
@@ -11,13 +13,13 @@ use crate::wallets::{
     ManualAssetDiscoveryDetailRequest, ManualAssetDiscoveryDetailResponse,
     ManualAssetDiscoveryPlatformRow,
 };
-use chrono::{DateTime, Duration, Utc};
 use dioxus::logger::tracing;
+use jiff::{SignedDuration as Duration, Timestamp};
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration as StdDuration;
 
-pub(crate) const COINGECKO_CATALOG_REFRESH_TTL: Duration = Duration::days(7);
+pub(crate) const COINGECKO_CATALOG_REFRESH_TTL: Duration = Duration::from_hours(24 * 7);
 
 #[cfg(feature = "server")]
 const _: () = {
@@ -26,22 +28,16 @@ const _: () = {
     let _ = match_total;
     let _ = open_prices_conn_or_warn;
     let _ = COINGECKO_DETAIL_CACHE_TTL;
-    let _ = COINGECKO_DETAIL_RATE_LIMIT_FALLBACK;
     let _ = &KEYLESS_DETAIL_LOOKUP_CACHE;
     let _ = detail_lookup_uses_keyless_cache;
     let _ = keyless_detail_cached_response;
     let _ = record_keyless_detail_success;
-    let _ = record_keyless_detail_rate_limit;
-    let _ = retry_after_duration;
 };
 
 const COINGECKO_CATALOG_REQUEST_TIMEOUT: StdDuration = StdDuration::from_secs(10);
 const COINGECKO_DETAIL_REQUEST_TIMEOUT: StdDuration = StdDuration::from_secs(5);
-const COINGECKO_DETAIL_CACHE_TTL: Duration = Duration::minutes(30);
-const COINGECKO_DETAIL_RATE_LIMIT_FALLBACK: Duration = Duration::seconds(30);
-const COINGECKO_DETAIL_RATE_LIMIT_MAX_SECONDS: i64 = 5 * 60;
+const COINGECKO_DETAIL_CACHE_TTL: Duration = Duration::from_mins(30);
 const COINGECKO_DETAIL_CACHE_MAX_ENTRIES: usize = 128;
-const COINGECKO_DETAIL_RATE_LIMIT_MAX_ENTRIES: usize = 128;
 const MANUAL_ASSET_SEARCH_LIMIT: usize = 25;
 
 #[derive(Debug)]
@@ -49,13 +45,9 @@ pub(crate) enum ManualAssetDiscoveryDetailError {
     InvalidCoingeckoId(String),
     RemoteLookupNotAllowed,
     Database(crate::db::DbError),
-    /// CoinGecko rate-limited the lookup (HTTP 429). Transient and retryable —
-    /// distinct from `Provider` so the handler can surface a clear, non-500
-    /// message instead of a generic internal error.
-    RateLimited {
-        retry_after: Option<String>,
-    },
-    Provider(String),
+    /// The local public schedule or a provider response deferred this lookup.
+    RateLimited,
+    Provider(&'static str),
 }
 
 impl std::fmt::Display for ManualAssetDiscoveryDetailError {
@@ -64,7 +56,7 @@ impl std::fmt::Display for ManualAssetDiscoveryDetailError {
             Self::InvalidCoingeckoId(message) => write!(f, "invalid CoinGecko id: {message}"),
             Self::RemoteLookupNotAllowed => write!(f, "remote CoinGecko lookup is not allowed"),
             Self::Database(err) => write!(f, "{err}"),
-            Self::RateLimited { .. } => write!(f, "CoinGecko rate-limited the lookup"),
+            Self::RateLimited => write!(f, "CoinGecko lookup deferred"),
             Self::Provider(message) => write!(f, "{message}"),
         }
     }
@@ -90,6 +82,7 @@ pub(crate) async fn load_manual_asset_discovery_detail(
         user_id,
         ApiKeyProvider::CoinGecko,
     ))
+    .inspect_err(|_| Operation::Detail.record(LookupIssue::Failed("credentials")))
     .map_err(ManualAssetDiscoveryDetailError::Database)?;
     let coingecko_id_string = coingecko_id.as_str().to_string();
     let use_keyless_cache = detail_lookup_uses_keyless_cache(&credential_mode);
@@ -97,15 +90,16 @@ pub(crate) async fn load_manual_asset_discovery_detail(
     if use_keyless_cache {
         match KEYLESS_DETAIL_LOOKUP_CACHE.lock() {
             Ok(mut cache) => {
-                if let Some(response) =
-                    keyless_detail_cached_response(&mut cache, &coingecko_id_string, Utc::now())?
-                {
+                if let Some(response) = keyless_detail_cached_response(
+                    &mut cache,
+                    &coingecko_id_string,
+                    Timestamp::now(),
+                ) {
                     return Ok(response);
                 }
             }
-            Err(err) => {
+            Err(_) => {
                 tracing::warn!(
-                    error = %err,
                     "manual asset discovery: keyless CoinGecko detail cache unavailable"
                 );
             }
@@ -114,36 +108,36 @@ pub(crate) async fn load_manual_asset_discovery_detail(
 
     let fetch_id = coingecko_id_string.clone();
     let detail_result = tokio::task::spawn_blocking(move || {
-        fetch_coingecko_detail_blocking(user_id, credential_mode, &fetch_id)
+        fetch_coingecko_detail_blocking(
+            user_id,
+            credential_mode,
+            KeylessAccess::lookup(user_id, request.allow_remote_lookup),
+            &fetch_id,
+        )
     })
     .await
-    .map_err(|err| ManualAssetDiscoveryDetailError::Provider(err.to_string()))
-    .and_then(|result| result);
+    .unwrap_or(Err(LookupIssue::Failed("worker_join")))
+    .map_err(|issue| {
+        Operation::Detail.record(issue);
+        classify_detail_error(issue)
+    });
 
     let response_result = detail_result.map(coingecko_detail_to_response);
 
     if use_keyless_cache {
         match KEYLESS_DETAIL_LOOKUP_CACHE.lock() {
-            Ok(mut cache) => match &response_result {
-                Ok(response) => record_keyless_detail_success(
-                    &mut cache,
-                    &coingecko_id_string,
-                    Utc::now(),
-                    response.clone(),
-                ),
-                Err(ManualAssetDiscoveryDetailError::RateLimited { retry_after }) => {
-                    record_keyless_detail_rate_limit(
+            Ok(mut cache) => {
+                if let Ok(response) = &response_result {
+                    record_keyless_detail_success(
                         &mut cache,
                         &coingecko_id_string,
-                        Utc::now(),
-                        retry_after.as_deref(),
+                        Timestamp::now(),
+                        response.clone(),
                     );
                 }
-                Err(_) => {}
-            },
-            Err(err) => {
+            }
+            Err(_) => {
                 tracing::warn!(
-                    error = %err,
                     "manual asset discovery: keyless CoinGecko detail cache unavailable"
                 );
             }
@@ -178,7 +172,7 @@ pub(crate) fn search_manual_asset_candidates(
         Ok(conn) => conn,
         Err(err) => {
             tracing::warn!(
-                error = %err,
+                sqlite_code = err.sqlite_failure().map(|failure| failure.extended_code),
                 "manual asset discovery: failed to open prices db for catalog search"
             );
             return Ok(results);
@@ -189,7 +183,7 @@ pub(crate) fn search_manual_asset_candidates(
         Ok(rows) => rows,
         Err(err) => {
             tracing::warn!(
-                error = %err,
+                sqlite_code = err.sqlite_failure().map(|failure| failure.extended_code),
                 "manual asset discovery: failed to search CoinGecko catalog"
             );
             return Ok(results);
@@ -287,7 +281,7 @@ fn open_prices_conn_or_warn() -> Option<rusqlite::Connection> {
         Ok(conn) => Some(conn),
         Err(err) => {
             tracing::warn!(
-                error = %err,
+                sqlite_code = err.sqlite_failure().map(|failure| failure.extended_code),
                 "manual asset count: failed to open prices db; using BitGarth catalog count only"
             );
             None
@@ -303,18 +297,18 @@ pub(crate) async fn refresh_coingecko_catalog_for_manual_asset_search(
         Ok(conn) => conn,
         Err(err) => {
             tracing::warn!(
-                error = %err,
+                sqlite_code = err.sqlite_failure().map(|failure| failure.extended_code),
                 "manual asset discovery: failed to open prices db; skipping CoinGecko catalog refresh"
             );
             return;
         }
     };
-    let now = Utc::now();
+    let now = Timestamp::now();
     let latest_retrieved_at = match crate::db::latest_coingecko_catalog_retrieved_at(&conn) {
         Ok(value) => value,
         Err(err) => {
             tracing::warn!(
-                error = %err,
+                sqlite_code = err.sqlite_failure().map(|failure| failure.extended_code),
                 "manual asset discovery: failed to inspect CoinGecko catalog freshness"
             );
             None
@@ -328,7 +322,7 @@ pub(crate) async fn refresh_coingecko_catalog_for_manual_asset_search(
         Ok(value) => value,
         Err(err) => {
             tracing::warn!(
-                error = %err,
+                sqlite_code = err.sqlite_failure().map(|failure| failure.extended_code),
                 "manual asset discovery: failed to load price-fetching setting; skipping CoinGecko catalog refresh"
             );
             false
@@ -343,29 +337,30 @@ pub(crate) async fn refresh_coingecko_catalog_for_manual_asset_search(
         ApiKeyProvider::CoinGecko,
     )) {
         Ok(mode) => mode,
-        Err(err) => {
-            tracing::warn!(
-                error = %err,
-                "manual asset discovery: failed to load CoinGecko API key; skipping provider request"
-            );
+        Err(_) => {
+            Operation::Catalog.record(LookupIssue::Failed("credentials"));
             return;
         }
     };
 
     let fetched = tokio::task::spawn_blocking(move || {
-        fetch_coingecko_catalog_blocking(user_id, credential_mode)
+        fetch_coingecko_catalog_blocking(
+            user_id,
+            credential_mode,
+            KeylessAccess::lookup(user_id, allow_remote_refresh),
+        )
     })
     .await
-    .ok()
-    .flatten();
-    let Some(coins) = fetched else {
-        tracing::warn!(
-            "manual asset discovery: CoinGecko catalog refresh failed; using local catalog data"
-        );
-        return;
+    .unwrap_or(Err(LookupIssue::Failed("worker_join")));
+    let coins = match fetched {
+        Ok(coins) => coins,
+        Err(issue) => {
+            Operation::Catalog.record(issue);
+            return;
+        }
     };
 
-    let retrieved_at = Utc::now();
+    let retrieved_at = Timestamp::now();
     let rows = coins
         .into_iter()
         .map(|coin| coingecko_list_coin_to_catalog_upsert(coin, retrieved_at))
@@ -374,8 +369,14 @@ pub(crate) async fn refresh_coingecko_catalog_for_manual_asset_search(
         crate::db::replace_or_upsert_coingecko_catalog_rows(&conn, &rows, retrieved_at)
     {
         tracing::warn!(
-            error = %err,
+            sqlite_code = err.sqlite_failure().map(|failure| failure.extended_code),
             "manual asset discovery: failed to persist CoinGecko catalog rows"
+        );
+    } else {
+        tracing::info!(
+            provider = "coingecko",
+            catalog_rows = rows.len(),
+            "manual asset catalog refreshed"
         );
     }
 }
@@ -387,10 +388,7 @@ fn should_attempt_remote_catalog_refresh(
     price_fetching_enabled || allow_remote_refresh
 }
 
-fn coingecko_catalog_is_fresh(
-    latest_retrieved_at: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
-) -> bool {
+fn coingecko_catalog_is_fresh(latest_retrieved_at: Option<Timestamp>, now: Timestamp) -> bool {
     latest_retrieved_at
         .map(|retrieved_at| retrieved_at >= now - COINGECKO_CATALOG_REFRESH_TTL)
         .unwrap_or(false)
@@ -415,13 +413,12 @@ static KEYLESS_DETAIL_LOOKUP_CACHE: LazyLock<Mutex<KeylessDetailLookupCache>> =
 #[derive(Default)]
 struct KeylessDetailLookupCache {
     details: HashMap<String, KeylessDetailCacheEntry>,
-    rate_limits: HashMap<String, DateTime<Utc>>,
 }
 
 #[derive(Clone)]
 struct KeylessDetailCacheEntry {
     response: ManualAssetDiscoveryDetailResponse,
-    cached_at: DateTime<Utc>,
+    cached_at: Timestamp,
 }
 
 fn detail_lookup_uses_keyless_cache(credential_mode: &CoinGeckoCredentialMode) -> bool {
@@ -431,32 +428,24 @@ fn detail_lookup_uses_keyless_cache(credential_mode: &CoinGeckoCredentialMode) -
 fn keyless_detail_cached_response(
     cache: &mut KeylessDetailLookupCache,
     coingecko_id: &str,
-    now: DateTime<Utc>,
-) -> Result<Option<ManualAssetDiscoveryDetailResponse>, ManualAssetDiscoveryDetailError> {
-    if let Some(retry_until) = cache.rate_limits.get(coingecko_id).copied() {
-        if retry_until > now {
-            return Err(ManualAssetDiscoveryDetailError::RateLimited { retry_after: None });
-        }
-        cache.rate_limits.remove(coingecko_id);
-    }
-
+    now: Timestamp,
+) -> Option<ManualAssetDiscoveryDetailResponse> {
     if let Some(entry) = cache.details.get(coingecko_id) {
         if entry.cached_at + COINGECKO_DETAIL_CACHE_TTL > now {
-            return Ok(Some(entry.response.clone()));
+            return Some(entry.response.clone());
         }
         cache.details.remove(coingecko_id);
     }
 
-    Ok(None)
+    None
 }
 
 fn record_keyless_detail_success(
     cache: &mut KeylessDetailLookupCache,
     coingecko_id: &str,
-    now: DateTime<Utc>,
+    now: Timestamp,
     response: ManualAssetDiscoveryDetailResponse,
 ) {
-    cache.rate_limits.remove(coingecko_id);
     cache.details.insert(
         coingecko_id.to_string(),
         KeylessDetailCacheEntry {
@@ -467,36 +456,10 @@ fn record_keyless_detail_success(
     prune_keyless_detail_cache(cache, now);
 }
 
-fn record_keyless_detail_rate_limit(
-    cache: &mut KeylessDetailLookupCache,
-    coingecko_id: &str,
-    now: DateTime<Utc>,
-    retry_after: Option<&str>,
-) {
-    cache.details.remove(coingecko_id);
-    cache.rate_limits.insert(
-        coingecko_id.to_string(),
-        now + retry_after_duration(retry_after),
-    );
-    prune_keyless_detail_cache(cache, now);
-}
-
-fn retry_after_duration(retry_after: Option<&str>) -> Duration {
-    retry_after
-        .and_then(|raw| raw.trim().parse::<i64>().ok())
-        .filter(|seconds| *seconds > 0)
-        .map(|seconds| seconds.min(COINGECKO_DETAIL_RATE_LIMIT_MAX_SECONDS))
-        .map(Duration::seconds)
-        .unwrap_or(COINGECKO_DETAIL_RATE_LIMIT_FALLBACK)
-}
-
-fn prune_keyless_detail_cache(cache: &mut KeylessDetailLookupCache, now: DateTime<Utc>) {
+fn prune_keyless_detail_cache(cache: &mut KeylessDetailLookupCache, now: Timestamp) {
     cache
         .details
         .retain(|_, entry| entry.cached_at + COINGECKO_DETAIL_CACHE_TTL > now);
-    cache
-        .rate_limits
-        .retain(|_, retry_until| *retry_until > now);
 
     while cache.details.len() > COINGECKO_DETAIL_CACHE_MAX_ENTRIES {
         let Some(oldest_key) = cache
@@ -509,24 +472,13 @@ fn prune_keyless_detail_cache(cache: &mut KeylessDetailLookupCache, now: DateTim
         };
         cache.details.remove(&oldest_key);
     }
-
-    while cache.rate_limits.len() > COINGECKO_DETAIL_RATE_LIMIT_MAX_ENTRIES {
-        let Some(oldest_key) = cache
-            .rate_limits
-            .iter()
-            .min_by_key(|(_, retry_until)| *retry_until)
-            .map(|(key, _)| key.clone())
-        else {
-            break;
-        };
-        cache.rate_limits.remove(&oldest_key);
-    }
 }
 
 fn fetch_coingecko_catalog_blocking(
     user_id: UserId,
     credential_mode: CoinGeckoCredentialMode,
-) -> Option<Vec<CoingeckoListCoin>> {
+    access: KeylessAccess,
+) -> Result<Vec<CoingeckoListCoin>, LookupIssue> {
     let traced = TracedBlockingClient::builder(
         IntegrationLabel::new("coingecko-manual-asset-catalog"),
         user_id,
@@ -534,69 +486,40 @@ fn fetch_coingecko_catalog_blocking(
     .configure(|builder| builder.timeout(COINGECKO_CATALOG_REQUEST_TIMEOUT))
     .redact_headers(&["x-cg-pro-api-key"])
     .build()
-    .ok()?;
-    let client = CoingeckoClient::from_credential_mode(traced, credential_mode).ok()?;
+    .map_err(|_| LookupIssue::Failed("client_setup"))?;
+    let client = CoingeckoClient::from_credential_mode(traced, credential_mode, access)?;
 
-    client.coins_list(true).ok()
+    client.coins_list(true).map_err(LookupIssue::from)
 }
 
 fn fetch_coingecko_detail_blocking(
     user_id: UserId,
     credential_mode: CoinGeckoCredentialMode,
+    access: KeylessAccess,
     coingecko_id: &str,
-) -> Result<CoingeckoCoinDetail, ManualAssetDiscoveryDetailError> {
+) -> Result<CoingeckoCoinDetail, LookupIssue> {
     let traced =
         TracedBlockingClient::builder(IntegrationLabel::new("coingecko-coin-detail"), user_id)
             .configure(|builder| builder.timeout(COINGECKO_DETAIL_REQUEST_TIMEOUT))
             .redact_headers(&["x-cg-pro-api-key"])
             .build()
-            .map_err(|err| ManualAssetDiscoveryDetailError::Provider(err.to_string()))?;
-    let client = CoingeckoClient::from_credential_mode(traced, credential_mode)
-        .map_err(|err| ManualAssetDiscoveryDetailError::Provider(err.to_string()))?;
+            .map_err(|_| LookupIssue::Failed("client_setup"))?;
+    let client = CoingeckoClient::from_credential_mode(traced, credential_mode, access)?;
 
-    client
-        .coin_detail(coingecko_id)
-        .map_err(classify_detail_error)
+    client.coin_detail(coingecko_id).map_err(LookupIssue::from)
 }
 
-/// Map a CoinGecko client error to the discovery error. A 429 becomes the
-/// dedicated `RateLimited` variant (transient, retryable); everything else is a
-/// generic `Provider` failure (logged server-side, surfaced as internal).
-fn classify_detail_error(
-    err: crate::integrations::coingecko::client::CoingeckoError,
-) -> ManualAssetDiscoveryDetailError {
-    match err {
-        crate::integrations::coingecko::client::CoingeckoError::Api {
-            status_code: 429,
-            retry_after,
-            ..
-        } => ManualAssetDiscoveryDetailError::RateLimited { retry_after },
-        crate::integrations::coingecko::client::CoingeckoError::UnexpectedResponse {
-            status_code: 429,
-            headers,
-            ..
-        } => ManualAssetDiscoveryDetailError::RateLimited {
-            retry_after: retry_after_header(&headers),
-        },
-        other if other.is_rate_limited() => {
-            ManualAssetDiscoveryDetailError::RateLimited { retry_after: None }
-        }
-        other => ManualAssetDiscoveryDetailError::Provider(format!(
-            "CoinGecko detail lookup failed: {other}"
-        )),
+fn classify_detail_error(issue: LookupIssue) -> ManualAssetDiscoveryDetailError {
+    match issue {
+        LookupIssue::AccessRevoked => ManualAssetDiscoveryDetailError::RemoteLookupNotAllowed,
+        LookupIssue::Deferred => ManualAssetDiscoveryDetailError::RateLimited,
+        LookupIssue::Failed(kind) => ManualAssetDiscoveryDetailError::Provider(kind),
     }
-}
-
-fn retry_after_header(headers: &[(String, String)]) -> Option<String> {
-    headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
-        .map(|(_, value)| value.clone())
 }
 
 fn coingecko_list_coin_to_catalog_upsert(
     coin: CoingeckoListCoin,
-    retrieved_at: DateTime<Utc>,
+    retrieved_at: Timestamp,
 ) -> crate::db::CoinGeckoCatalogUpsert {
     let platforms_json = if coin.platforms.is_empty() {
         None
@@ -708,10 +631,9 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
-    fn utc(raw: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(raw)
+    fn utc(raw: &str) -> Timestamp {
+        raw.parse::<Timestamp>()
             .expect("test timestamp should parse")
-            .with_timezone(&Utc)
     }
 
     #[test]
@@ -723,10 +645,8 @@ mod tests {
             retry_after: Some("19".to_string()),
         };
         assert!(matches!(
-            classify_detail_error(err),
-            ManualAssetDiscoveryDetailError::RateLimited {
-                retry_after: Some(value)
-            } if value == "19"
+            classify_detail_error(err.into()),
+            ManualAssetDiscoveryDetailError::RateLimited
         ));
     }
 
@@ -735,23 +655,20 @@ mod tests {
         let err =
             crate::integrations::coingecko::client::CoingeckoError::Decode("boom".to_string());
         assert!(matches!(
-            classify_detail_error(err),
+            classify_detail_error(err.into()),
             ManualAssetDiscoveryDetailError::Provider(_)
         ));
     }
 
     #[test]
-    fn coingecko_unexpected_rate_limit_preserves_retry_after_header() {
+    fn unstructured_429_classifies_as_rate_limited() {
         let err = crate::integrations::coingecko::client::CoingeckoError::UnexpectedResponse {
             status_code: 429,
-            headers: vec![("Retry-After".to_string(), "42".to_string())],
-            body: "rate limited".to_string(),
+            retry_after: Some("42".into()),
         };
         assert!(matches!(
-            classify_detail_error(err),
-            ManualAssetDiscoveryDetailError::RateLimited {
-                retry_after: Some(value)
-            } if value == "42"
+            classify_detail_error(err.into()),
+            ManualAssetDiscoveryDetailError::RateLimited
         ));
     }
 
@@ -784,9 +701,8 @@ mod tests {
             keyless_detail_cached_response(
                 &mut cache,
                 "good-games-guild",
-                now + Duration::minutes(1)
-            )
-            .expect("cache check should succeed"),
+                now + Duration::from_mins(1)
+            ),
             Some(response)
         );
     }
@@ -807,87 +723,8 @@ mod tests {
             keyless_detail_cached_response(
                 &mut cache,
                 "good-games-guild",
-                now + COINGECKO_DETAIL_CACHE_TTL + Duration::seconds(1),
-            )
-            .expect("expired cache check should succeed"),
-            None
-        );
-    }
-
-    #[test]
-    fn keyless_detail_rate_limit_suppresses_until_retry_after() {
-        let mut cache = KeylessDetailLookupCache::default();
-        let now = utc("2026-06-19T16:05:00Z");
-
-        record_keyless_detail_rate_limit(&mut cache, "good-games-guild", now, Some("19"));
-
-        assert!(matches!(
-            keyless_detail_cached_response(
-                &mut cache,
-                "good-games-guild",
-                now + Duration::seconds(18)
+                now + COINGECKO_DETAIL_CACHE_TTL + Duration::from_secs(1),
             ),
-            Err(ManualAssetDiscoveryDetailError::RateLimited { .. })
-        ));
-        assert_eq!(
-            keyless_detail_cached_response(
-                &mut cache,
-                "good-games-guild",
-                now + Duration::seconds(20)
-            )
-            .expect("expired backoff should be removed"),
-            None
-        );
-    }
-
-    #[test]
-    fn keyless_detail_rate_limit_uses_fallback_for_invalid_retry_after() {
-        let mut cache = KeylessDetailLookupCache::default();
-        let now = utc("2026-06-19T16:05:00Z");
-
-        record_keyless_detail_rate_limit(&mut cache, "good-games-guild", now, Some("not-seconds"));
-
-        assert!(matches!(
-            keyless_detail_cached_response(
-                &mut cache,
-                "good-games-guild",
-                now + COINGECKO_DETAIL_RATE_LIMIT_FALLBACK - Duration::seconds(1),
-            ),
-            Err(ManualAssetDiscoveryDetailError::RateLimited { .. })
-        ));
-        assert_eq!(
-            keyless_detail_cached_response(
-                &mut cache,
-                "good-games-guild",
-                now + COINGECKO_DETAIL_RATE_LIMIT_FALLBACK + Duration::seconds(1),
-            )
-            .expect("fallback backoff should expire"),
-            None
-        );
-    }
-
-    #[test]
-    fn keyless_detail_rate_limit_clamps_oversized_retry_after() {
-        let mut cache = KeylessDetailLookupCache::default();
-        let now = utc("2026-06-19T16:05:00Z");
-
-        record_keyless_detail_rate_limit(&mut cache, "good-games-guild", now, Some("999999999999"));
-
-        assert!(matches!(
-            keyless_detail_cached_response(
-                &mut cache,
-                "good-games-guild",
-                now + Duration::seconds(COINGECKO_DETAIL_RATE_LIMIT_MAX_SECONDS - 1),
-            ),
-            Err(ManualAssetDiscoveryDetailError::RateLimited { .. })
-        ));
-        assert_eq!(
-            keyless_detail_cached_response(
-                &mut cache,
-                "good-games-guild",
-                now + Duration::seconds(COINGECKO_DETAIL_RATE_LIMIT_MAX_SECONDS + 1),
-            )
-            .expect("oversized retry-after should clamp and expire"),
             None
         );
     }
@@ -909,8 +746,7 @@ mod tests {
         let now = utc("2026-06-19T16:05:00Z");
 
         assert_eq!(
-            keyless_detail_cached_response(&mut cache, "good-games-guild", now)
-                .expect("empty cache should not block lookup"),
+            keyless_detail_cached_response(&mut cache, "good-games-guild", now),
             None
         );
 
@@ -920,11 +756,7 @@ mod tests {
             now,
             sample_detail_response("good-games-guild"),
         );
-        assert!(
-            keyless_detail_cached_response(&mut cache, "other-asset", now)
-                .expect("different asset should miss")
-                .is_none()
-        );
+        assert!(keyless_detail_cached_response(&mut cache, "other-asset", now).is_none());
     }
 
     #[test]
@@ -935,7 +767,7 @@ mod tests {
         record_keyless_detail_success(
             &mut cache,
             "expired-asset",
-            now - COINGECKO_DETAIL_CACHE_TTL - Duration::seconds(1),
+            now - COINGECKO_DETAIL_CACHE_TTL - Duration::from_secs(1),
             sample_detail_response("expired-asset"),
         );
         for index in 0..=COINGECKO_DETAIL_CACHE_MAX_ENTRIES {
@@ -943,7 +775,7 @@ mod tests {
             record_keyless_detail_success(
                 &mut cache,
                 &coingecko_id,
-                now + Duration::seconds(index as i64),
+                now + Duration::from_secs(index as i64),
                 sample_detail_response(&coingecko_id),
             );
         }
@@ -952,29 +784,6 @@ mod tests {
         assert!(!cache.details.contains_key("expired-asset"));
         assert!(!cache.details.contains_key("asset-0"));
         assert!(cache.details.contains_key("asset-128"));
-    }
-
-    #[test]
-    fn keyless_detail_cache_prunes_expired_and_caps_rate_limit_entries() {
-        let mut cache = KeylessDetailLookupCache::default();
-        let now = utc("2026-06-19T16:05:00Z");
-
-        cache
-            .rate_limits
-            .insert("expired-asset".to_string(), now - Duration::seconds(1));
-        for index in 0..=COINGECKO_DETAIL_RATE_LIMIT_MAX_ENTRIES {
-            cache.rate_limits.insert(
-                format!("asset-{index}"),
-                now + Duration::seconds(index as i64 + 1),
-            );
-        }
-
-        prune_keyless_detail_cache(&mut cache, now);
-
-        assert!(cache.rate_limits.len() <= COINGECKO_DETAIL_RATE_LIMIT_MAX_ENTRIES);
-        assert!(!cache.rate_limits.contains_key("expired-asset"));
-        assert!(!cache.rate_limits.contains_key("asset-0"));
-        assert!(cache.rate_limits.contains_key("asset-128"));
     }
 
     #[test]
@@ -989,11 +798,11 @@ mod tests {
         let now = utc("2026-06-08T12:00:00Z");
 
         assert!(coingecko_catalog_is_fresh(
-            Some(now - Duration::days(7) + Duration::seconds(1)),
+            Some(now - Duration::from_hours(24 * 7) + Duration::from_secs(1)),
             now
         ));
         assert!(!coingecko_catalog_is_fresh(
-            Some(now - Duration::days(7) - Duration::seconds(1)),
+            Some(now - Duration::from_hours(24 * 7) - Duration::from_secs(1)),
             now
         ));
         assert!(!coingecko_catalog_is_fresh(None, now));
@@ -1062,9 +871,9 @@ mod tests {
     fn manual_asset_count_dedupes_coingecko_against_unsynced_catalog() {
         let _runtime = crate::db::acquire_test_runtime().expect("test runtime should initialize");
         let conn = crate::db::initialize_prices_db().expect("prices db should initialize");
-        let retrieved_at = chrono::DateTime::parse_from_rfc3339("2026-06-08T12:00:00Z")
-            .expect("timestamp")
-            .with_timezone(&chrono::Utc);
+        let retrieved_at = "2026-06-08T12:00:00Z"
+            .parse::<jiff::Timestamp>()
+            .expect("timestamp");
         // "cardano" duplicates an unsynced-catalog entry => must NOT increase the total.
         // "adappter-token" is a genuine CoinGecko-only row => +1.
         // Name uses "Discovery Token ADP" so it does NOT match the "ada" prefix query.

@@ -20,7 +20,7 @@ use crate::wallets::{
     BtcAddress, DigitalAssetAccountId, DigitalAssetAddressId, Label, Network, RawBtcAddress,
     SyncedAssetId, WALLET_LABEL_MAX_LENGTH, WalletAccountId, WalletId,
 };
-use chrono::{Duration as ChronoDuration, TimeZone, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::fs::{read_to_string, write};
 
@@ -427,7 +427,7 @@ fn seed_large_wallets_dataset(
         .checked_sub(LARGE_WALLETS_MANUAL_ACCOUNTS_PER_WALLET)
         .ok_or_else(|| PerfError::usage("perf manual account count exceeds wallet size"))?;
     let observed_at = perf_seed_timestamp()?;
-    let created_at = observed_at.to_rfc3339();
+    let created_at = crate::timestamps::rfc3339(observed_at);
     let account_count = wallet_count.saturating_mul(accounts_per_wallet);
     let address_count = wallet_count.saturating_mul(native_per_wallet);
     with_user_db_mut(user_id, |conn| -> Result<(), DbError> {
@@ -448,8 +448,8 @@ fn seed_large_wallets_dataset(
                     let address_id = DigitalAssetAddressId::new();
                     let label = format!("ETH {:02}", slot + 1);
                     let address = generated_eth_address_value(u64::try_from(native_index + 1).unwrap_or_default());
-                    let admitted_at = (observed_at + ChronoDuration::microseconds(native_index))
-                        .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+                    let admitted_at = (observed_at + SignedDuration::from_micros(native_index))
+                        .strftime("%FT%T%.6fZ").to_string();
                     tx.execute(
                         "INSERT INTO digital_asset_accounts
                          (id, wallet_id, label, label_key, asset_id, network, account_kind, created_at, updated_at)
@@ -472,8 +472,8 @@ fn seed_large_wallets_dataset(
                 for slot in 0..LARGE_WALLETS_MANUAL_ACCOUNTS_PER_WALLET {
                     let account_id = WalletAccountId::new();
                     let label = format!("Manual {:02}", slot + 1);
-                    let admitted_at = (observed_at + ChronoDuration::microseconds(manual_index))
-                        .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+                    let admitted_at = (observed_at + SignedDuration::from_micros(manual_index))
+                        .strftime("%FT%T%.6fZ").to_string();
                     tx.execute(
                         "INSERT INTO manual_asset_accounts
                          (id, wallet_id, label, label_key, asset_id, network_id, decimal_precision,
@@ -654,8 +654,8 @@ fn seed_mixed_sync_state_for_address_ids(
         let run_id = TransactionSyncRunId::new();
         let minute_offset = i64::try_from(index)
             .map_err(|_| PerfError::io("perf sync-state index exceeded i64"))?;
-        let started_at = observed_at + ChronoDuration::minutes(minute_offset);
-        let completed_at = started_at + ChronoDuration::seconds(30);
+        let started_at = observed_at + SignedDuration::from_mins(minute_offset);
+        let completed_at = started_at + SignedDuration::from_secs(30);
         if (index + 1) % failure_modulo == 0 {
             let error =
                 SyncErrorMessage::sanitize(format!("Perf sync failure for address {address_id}",));
@@ -750,9 +750,10 @@ fn seed_wallet_accounts_with_seed_range(
     Ok(seeded_accounts)
 }
 
-pub(super) fn perf_seed_timestamp() -> Result<chrono::DateTime<Utc>, PerfError> {
-    Utc.with_ymd_and_hms(2026, 3, 1, 12, 0, 0)
-        .single()
+pub(super) fn perf_seed_timestamp() -> Result<jiff::Timestamp, PerfError> {
+    "2026-03-01T12:00:00Z"
+        .parse::<Timestamp>()
+        .ok()
         .ok_or_else(|| PerfError::io("invalid static perf seed timestamp"))
 }
 
@@ -822,7 +823,7 @@ pub(super) fn build_large_account_transaction_records(
             status: ChainTransactionStatus::Confirmed,
             block_height: Some(block_height),
             block_hash: Some(generated_tx_hash_value(300_000_u64 + u64::from(index))),
-            block_time: Some(observed_at - ChronoDuration::minutes(minutes_ago)),
+            block_time: Some(observed_at - SignedDuration::from_mins(minutes_ago)),
             fee_amount: Some(unsigned_amount_from_i64(
                 21_000_i64 + i64::from(index % 17),
                 "fee",
@@ -895,7 +896,7 @@ pub(super) fn build_large_utxo_transaction_records(
             status: ChainTransactionStatus::Confirmed,
             block_height: Some(970_000_i64 + i64::from(index)),
             block_hash: Some(generated_tx_hash_value(710_000_u64 + u64::from(index))),
-            block_time: Some(observed_at - ChronoDuration::minutes(minutes_ago)),
+            block_time: Some(observed_at - SignedDuration::from_mins(minutes_ago)),
             fee_amount: Some(150_i64 + i64::from(index % 7)),
             inputs: Vec::new(),
             outputs: vec![SyncTransactionOutputRecord {

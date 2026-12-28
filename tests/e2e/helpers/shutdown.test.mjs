@@ -86,19 +86,23 @@ test("SIGTERM drains the web server and exits cleanly", { timeout: 40_000 }, asy
   }
 });
 
+function registrationBody() {
+  const legal = readFileSync("src/legal.rs", "utf8");
+  const version = (name) => legal.match(new RegExp(`const ${name}: &str = "([^"]+)"`))[1];
+  return JSON.stringify({
+    username: "shutdown-check",
+    password: "ShutdownCheck123!",
+    legal_acknowledgement: {
+      accepted_terms_version: version("TERMS_VERSION"),
+      accepted_privacy_version: version("PRIVACY_VERSION"),
+    },
+  });
+}
+
 test("SIGTERM lets an in-flight database write finish and survive restart", { timeout: 40_000 }, async () => {
   const server = await startServer();
   try {
-    const legal = readFileSync("src/legal.rs", "utf8");
-    const version = (name) => legal.match(new RegExp(`const ${name}: &str = "([^"]+)"`))[1];
-    const body = JSON.stringify({
-      username: "shutdown-check",
-      password: "ShutdownCheck123!",
-      legal_acknowledgement: {
-        accepted_terms_version: version("TERMS_VERSION"),
-        accepted_privacy_version: version("PRIVACY_VERSION"),
-      },
-    });
+    const body = registrationBody();
     const response = new Promise((resolve, reject) => {
       const request = http.request({
         hostname: "127.0.0.1",
@@ -155,17 +159,107 @@ test("SIGTERM lets an in-flight database write finish and survive restart", { ti
   }
 });
 
-test("restart collects shared prices with both household users signed out", { timeout: 40_000 },
+test("restored cooldown and incomplete interactive lookups are summarized without request data", async () => {
+  let calls = 0;
+  const provider = http.createServer((_req, res) => {
+    calls++;
+    res.writeHead(502);
+    res.end("private-provider-response");
+  });
+  await new Promise(resolve => provider.listen(0, "127.0.0.1", resolve));
+  const project = mkdtempSync(path.join(os.tmpdir(), "bitgarth-lookup-summary-"));
+  const env = {
+    BITGARTH_COINGECKO_BASE_URL: `http://127.0.0.1:${provider.address().port}/api/v3/`,
+    RUST_LOG: "info,refinery_core=warn,bitgarth_app::tasks::jobs::sync=off,wallet_sync=info",
+  };
+  let app;
+  let prices;
+  try {
+    app = await startServer(project, env);
+    const registration = await fetch(`http://127.0.0.1:${app.port}/_app/auth/register`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: registrationBody(),
+    });
+    assert.equal(registration.status, 200);
+    const cookie = registration.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
+    const lookup = (endpoint, request) => fetch(`http://127.0.0.1:${app.port}/_app/user/wallets/manual-assets/${endpoint}`, {
+      method: "POST", headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ request }),
+    });
+    const detail = { coingecko_id: "private-test-asset", allow_remote_lookup: true };
+    const quote = { ...detail, asset_id: "bitcoin", quote_currency: "USD" };
+    assert.equal((await lookup("coingecko-price", quote)).status, 200);
+    assert.equal(calls, 1);
+
+    prices = new DatabaseSync(path.join(project, "app/data/prices/prices.db"));
+    const deadline = Math.floor(Date.now() / 1000) + 3600;
+    prices.prepare("INSERT OR REPLACE INTO public_history_backoff VALUES (1, ?)").run(deadline);
+    for (let i = 0; i < 2; i++) {
+      assert.equal((await lookup("coingecko-price", quote)).status, 200);
+      assert.equal((await lookup("coingecko-detail", detail)).status, 429);
+    }
+    assert.equal((await lookup("search", { query: "private-test-asset", allow_coingecko_catalog_refresh: true })).status, 200);
+
+    const summaries = () => app.output().split("\n").filter(line => line.includes("interactive lookup summary"));
+    const waitUntil = performance.now() + 70_000;
+    while (summaries().length < 3 && performance.now() < waitUntil) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    const lines = summaries();
+    assert.equal(lines.length, 3, lines.join("\n"));
+    for (const [op, level, failed, deferred] of [["current_price", "WARN", 1, 2], ["detail", "INFO", 0, 2], ["catalog", "INFO", 0, 1]]) {
+      const line = lines.find(line => line.includes(`operation="${op}"`)) ?? "";
+      assert.ok(line.includes(level) && line.includes(`failed=${failed} deferred=${deferred}`), line);
+    }
+    assert.doesNotMatch(lines.join("\n"), /private-|bitcoin|user_id|https?:/);
+    assert.doesNotMatch(app.output(), /restored keyless provider cooldown|interactive lookup incomplete/);
+
+    assert.equal((await lookup("coingecko-detail", detail)).status, 429);
+    app.child.kill("SIGTERM");
+    assert.deepEqual(await within(app.exited, 10_000), { code: 0, signal: null }, app.output());
+    assert.equal(summaries().length, 4);
+    assert.match(summaries().at(-1), /INFO.*operation="detail".*failed=0 deferred=1/);
+
+    app = await startServer(project, env);
+    const restored = app.output().split("\n").filter(line => line.includes("restored keyless provider cooldown"));
+    assert.equal(restored.length, 1);
+    assert.match(restored[0], /INFO.*provider="?coingecko/);
+    const timestamp = restored[0].match(/retry_at_utc=(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC)/)?.[1];
+    assert.equal(Date.parse(timestamp), deadline * 1000);
+    assert.equal(calls, 1);
+    app.child.kill("SIGTERM");
+    await within(app.exited, 10_000);
+    prices.prepare("UPDATE public_history_backoff SET retry_at=?").run(deadline - 7200);
+    app = await startServer(project, env);
+    assert.doesNotMatch(app.output(), /restored keyless provider cooldown|interactive lookup summary/);
+  } finally {
+    if (app?.child.exitCode === null) {
+      app.child.kill("SIGTERM");
+      await within(app.exited, 10_000);
+    }
+    prices?.close();
+    await new Promise(resolve => provider.close(resolve));
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test("restart collects shared prices with both household users signed out", { timeout: 80_000 },
   () => checkSignedOutPriceCollection("docker"));
-test("hosted restart collects every priced pair with everyone signed out", { timeout: 40_000 },
+test("hosted restart collects every priced pair with everyone signed out", { timeout: 80_000 },
   () => checkSignedOutPriceCollection("hosted"));
 
 async function checkSignedOutPriceCollection(channel) {
   const project = mkdtempSync(path.join(os.tmpdir(), "bitgarth-price-restart-"));
   const seen = new Set();
-  let requestCount = 0;
+  const receivedAt = [];
+  const httpStatus = channel === "docker" ? 429 : 503;
+  const delaySource = channel === "docker" ? "fallback" : "retry_after";
   const provider = http.createServer((req, res) => {
-    requestCount++;
+    receivedAt.push(performance.now());
+    if (receivedAt.length === 4) {
+      res.writeHead(httpStatus, channel === "docker" ? {} : { "Retry-After": "120" });
+      res.end("private-provider-response");
+      return;
+    }
     const url = new URL(req.url, "http://127.0.0.1");
     const asset = url.pathname.match(/\/coins\/([^/]+)\/market_chart\/range$/)?.[1];
     const currency = url.searchParams.get("vs_currency");
@@ -191,12 +285,13 @@ async function checkSignedOutPriceCollection(channel) {
     const registration = app.output().split("\n").find((line) =>
       line.includes("registered background job") && line.includes("job_id=SharedPriceHistory"));
     const firstRun = registration?.match(/next_run_at_utc=Some\(([^)]+)\)/)?.[1];
+    assert.match(idle ?? "", /DEBUG/);
     assert.match(idle ?? "", /reason="?no_opt_in/);
     assert.ok(firstRun && Date.parse(firstRun) <= Date.parse(idle.split(" ")[0]),
       `Incorrect first run reported at startup: ${registration}`);
     assert.match(idle, /requests_attempted=0/);
     assert.match(idle, /rows_written=0/);
-    assert.equal(requestCount, 0);
+    assert.equal(receivedAt.length, 0);
     assert.match(app.output(), /INFO[^\n]*migrations applied/);
     app.child.kill("SIGTERM");
     await within(app.exited, 10_000);
@@ -219,25 +314,43 @@ async function checkSignedOutPriceCollection(channel) {
         VALUES (?, ?, 'coingecko', ?, '10', 'public_keyless', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`).run(asset, currency, asset);
     }
     const expectedPairs = ["bitcoin/usd", "ethereum/eur", "solana/eur"];
-    app = await startServer(project, env);
-    for (let i = 0; i < 100; i++) {
-      const rows = prices.prepare("SELECT DISTINCT asset_id FROM price_points").all();
-      if (rows.length === expectedPairs.length) break;
-      await new Promise((resolve) => setTimeout(resolve, 50));
+    const deploymentFilter = channel === "hosted"
+      ? "info,refinery_core=warn,bitgarth_app::tasks::jobs::sync=off,wallet_sync=info"
+      : "info";
+    app = await startServer(project, { ...env, RUST_LOG: deploymentFilter });
+    // Three successes and one throttled response require at least three 12s intervals.
+    const deadline = performance.now() + 65_000;
+    while (performance.now() < deadline && !app.output().includes("keyless provider cooldown")) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal(receivedAt.length, 4, app.output());
+    for (let i = 1; i < receivedAt.length; i++) {
+      // Arrival at the mock includes local socket and scheduler jitter.
+      assert.ok(receivedAt[i] - receivedAt[i - 1] >= 11_900, "keyless requests arrived too close together");
     }
     assert.deepEqual([...seen].sort(), expectedPairs);
     assert.equal(prices.prepare("SELECT COUNT(DISTINCT asset_id) AS n FROM price_points").get().n, expectedPairs.length);
     app.child.kill("SIGTERM");
     await within(app.exited, 10_000);
     const summaries = app.output().split("\n").filter((line) => line.includes("shared price history run"));
-    assert.equal(summaries.length, 1, app.output());
-    const [summary] = summaries;
+    const cooldown = app.output().split("\n").find((line) => line.includes("keyless provider cooldown"));
+    assert.match(cooldown, /WARN/);
+    assert.ok(summaries.some((line) => /INFO/.test(line) && /requests_succeeded=[1-9]/.test(line)));
+    assert.doesNotMatch(app.output(), /provider response|private-provider-response/);
+    assert.match(cooldown, new RegExp(`http_status=${httpStatus}\\b`));
+    assert.match(cooldown, new RegExp(`delay_source="?${delaySource}\\b`));
+    assert.match(cooldown, /operation="?history/);
+    const total = (field) => summaries.reduce((sum, line) => {
+      const value = line.match(new RegExp(`\\b${field}=(\\d+)`));
+      assert.ok(value, line);
+      return sum + Number(value[1]);
+    }, 0);
     assert.doesNotMatch(app.output(), /INFO[^\n]*(?:WAL mode enabled|db: opening database|no migrations applied)/);
     const rows = prices.prepare("SELECT COUNT(*) AS n FROM price_points").get().n;
-    assert.equal(Number(summary.match(/rows_written=(\d+)/)?.[1]), rows);
-    assert.equal(Number(summary.match(/requests_attempted=(\d+)/)?.[1]), requestCount);
-    assert.equal(Number(summary.match(/requests_succeeded=(\d+)/)?.[1]), requestCount);
-    assert.doesNotMatch(summary, /bitcoin|solana|alice|bob|user_id|account_id|provider_asset_id/i);
+    assert.equal(total("rows_written"), rows);
+    assert.equal(total("requests_attempted"), receivedAt.length);
+    assert.equal(total("requests_succeeded"), receivedAt.length - 1);
+    assert.doesNotMatch([...summaries, cooldown].join("\n"), /private-provider-response|bitcoin|solana|ethereum|alice|bob|user_id|account_id|provider_asset_id/i);
   } finally {
     if (app?.child.exitCode === null) {
       app.child.kill("SIGTERM");

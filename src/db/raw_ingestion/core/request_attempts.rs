@@ -2,7 +2,7 @@ use crate::db::error::DbError;
 use crate::db::user_db::with_user_db_mut;
 use crate::models::UserId;
 use crate::wallets::DigitalAssetAddressId;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::params;
 
 use super::ids::{RequestAttemptId, SyncRunId};
@@ -21,7 +21,7 @@ pub(crate) struct RecordRequestAttemptRequest {
     pub(crate) scope_address_id: DigitalAssetAddressId,
     pub(crate) page_cursor: Option<PageCursor>,
     pub(crate) page_kind: MempoolPageKind,
-    pub(crate) attempted_at: DateTime<Utc>,
+    pub(crate) attempted_at: Timestamp,
     pub(crate) outcome: RequestAttemptOutcome,
 }
 
@@ -37,7 +37,7 @@ pub(crate) struct RecordEtherscanRequestAttemptRequest {
     pub(crate) request_url: RequestUrl,
     pub(crate) scope_address_id: DigitalAssetAddressId,
     pub(crate) request_query_json: EtherscanQueryJson,
-    pub(crate) attempted_at: DateTime<Utc>,
+    pub(crate) attempted_at: Timestamp,
     pub(crate) outcome: RequestAttemptOutcome,
 }
 
@@ -125,14 +125,14 @@ pub(crate) fn record_request_attempt(
                 request.scope_address_id.to_string(),
                 request.page_cursor.as_ref().map(PageCursor::as_str),
                 request.page_kind.as_db_value(),
-                request.attempted_at.to_rfc3339(),
+                crate::timestamps::rfc3339(request.attempted_at),
                 outcome_kind,
                 http_status_code,
                 response_headers_json,
                 response_body_truncated,
                 if response_body_was_truncated { 1_i64 } else { 0_i64 },
                 transport_error_message,
-                request.attempted_at.to_rfc3339(),
+                crate::timestamps::rfc3339(request.attempted_at),
             ],
         )
         .map_err(|err| DbError::from_rusqlite_error("Failed to insert request attempt", err))?;
@@ -225,14 +225,14 @@ pub(crate) fn record_etherscan_request_attempt(
                 request.request_query_json.as_str(),
                 Option::<String>::None,
                 Option::<String>::None,
-                request.attempted_at.to_rfc3339(),
+                crate::timestamps::rfc3339(request.attempted_at),
                 outcome_kind,
                 http_status_code,
                 response_headers_json,
                 response_body_truncated,
                 if response_body_was_truncated { 1_i64 } else { 0_i64 },
                 transport_error_message,
-                request.attempted_at.to_rfc3339(),
+                crate::timestamps::rfc3339(request.attempted_at),
             ],
         )
         .map_err(|err| {

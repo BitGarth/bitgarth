@@ -3,6 +3,7 @@ use super::date_range_filter::{
     DateRangeSelection, initialize_date_range_filter,
 };
 use super::date_range_toolbar::DateRangeToolbar;
+use super::formatting::format_date_for_display;
 use super::report_common::{
     HoldingsReportFreeNotice, LastConfirmedBitcoin, dispatch_report_date_event, fiat_decimal,
     format_change_percent, format_fiat_view, free_window_aria_label, free_window_badge_label,
@@ -19,7 +20,6 @@ use crate::report_dates::{dial_year_range, displayed_calendar_year};
 use crate::settings::SettingsState;
 use crate::wallets::{ReportTimezoneParam, WalletReportDateRange};
 use crate::{AuthState, BannerState, Route};
-use chrono::Datelike;
 use dioxus::prelude::*;
 use rust_decimal::Decimal;
 
@@ -273,6 +273,7 @@ pub(crate) fn HoldingsReport(start: Option<String>, end: Option<String>) -> Elem
     }
 
     let number_format = (settings_state.number_format)();
+    let date_format = (settings_state.date_time_format)();
     let filter_state_snapshot = filter_state();
     let start_input_value = filter_state_snapshot.start_input_value().to_string();
     let end_input_value = filter_state_snapshot.end_input_value().to_string();
@@ -418,8 +419,8 @@ pub(crate) fn HoldingsReport(start: Option<String>, end: Option<String>) -> Elem
             } else if let Some(report) = report {
                 {
                     let totals = compute_holdings_totals(report);
-                    let from_display = report.resolved_from.to_string();
-                    let to_display = report.resolved_to.to_string();
+                    let from_display = format_date_for_display(report.resolved_from, date_format);
+                    let to_display = format_date_for_display(report.resolved_to, date_format);
                     let resolved_views_for_section = resolved_views.clone();
 
                     rsx! {
@@ -665,7 +666,7 @@ mod tests {
     use crate::backend::{FiatAmountView, HoldingsReportWalletRow};
     use crate::report_access::{ReportAccessGate, ReportAccessView};
     use crate::wallets::WalletId;
-    use chrono::NaiveDate;
+    use jiff::civil::Date;
     use rust_decimal::Decimal;
 
     fn fiat(raw: &str) -> FiatAmountView {
@@ -675,8 +676,8 @@ mod tests {
         }
     }
 
-    fn test_date() -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid test date")
+    fn test_date() -> Date {
+        Date::new(2026, 1, 1).expect("valid test date")
     }
 
     fn report(wallets: Vec<HoldingsReportWalletRow>) -> HoldingsReportResponse {

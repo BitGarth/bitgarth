@@ -562,17 +562,22 @@ fn run_etherscan_iteration(
         state.balance_observation_attempted = true;
         match fetch_etherscan_api_confirmed_balance(state, context) {
             Ok(balance) => Some(balance),
-            Err(UserTransactionMonitorError::RateLimited { retry_after, .. }) => {
+            Err(UserTransactionMonitorError::RateLimited {
+                retry_after,
+                http_status,
+                ..
+            }) => {
                 record_rate_limit(
                     run.user_id,
                     LABEL_ETHERSCAN,
                     run.clock.instant_now(),
+                    http_status,
                     retry_after,
                 );
                 None
             }
-            Err(_) => {
-                tracing::warn!(target: "wallet_sync", run_id = %run.run_id, "sync provider observation failed");
+            Err(error) => {
+                tracing::warn!(target: "wallet_sync", provider = "etherscan", operation = "balance", run_id = %run.run_id, address_id = %context.address.address_id, failure_kind = error.log_category(), "sync continued without balance observation");
                 None
             }
         }
@@ -937,11 +942,11 @@ fn persist_etherscan_backfill_cursor_transition(
     update_address_etherscan_backfill_cursor(user_id, address_id, cursor_update)?;
     *backfill_cursor_active = cursor_update.is_some();
 
-    if let Some(cursor) = resume_cursor {
+    if resume_cursor.is_some() {
         tracing::debug!(
+            provider = "etherscan",
             user_id = %user_id,
             address_id = %address_id,
-            resume_block = cursor,
             "transactions sync: ethereum backfill cursor updated"
         );
     }
@@ -977,7 +982,7 @@ fn fetch_etherscan_api_confirmed_balance(
                 )
                 .is_err()
             {
-                tracing::warn!(target: "wallet_sync", run_id = %context.run.run_id, "failed to persist sync diagnostics");
+                tracing::warn!(target: "wallet_sync", run_id = %context.run.run_id, provider = "etherscan", operation = "balance", address_id = %context.address.address_id, "failed to persist sync diagnostics");
             }
             Err(error.into())
         }
@@ -1290,7 +1295,7 @@ mod tests {
     use crate::traces::client::{IntegrationLabel, TracedBlockingClient};
     use crate::transactions::{TrackedAddress, TransactionSyncRunId};
     use crate::wallets::{DigitalAssetAddressId, SyncedAssetId};
-    use chrono::{DateTime, TimeZone, Utc};
+    use jiff::Timestamp;
     use serde_json::Value;
     use std::fs;
     use std::io::{Read, Write};
@@ -1300,12 +1305,12 @@ mod tests {
     use std::time::{Duration, Instant};
 
     struct FixedClock {
-        now_utc: DateTime<Utc>,
+        now_utc: Timestamp,
         now_instant: Instant,
     }
 
     impl FixedClock {
-        fn new(now_utc: DateTime<Utc>) -> Self {
+        fn new(now_utc: Timestamp) -> Self {
             Self {
                 now_utc,
                 now_instant: Instant::now(),
@@ -1314,7 +1319,7 @@ mod tests {
     }
 
     impl SyncClock for FixedClock {
-        fn utc_now(&self) -> DateTime<Utc> {
+        fn utc_now(&self) -> Timestamp {
             self.now_utc
         }
 
@@ -1325,9 +1330,9 @@ mod tests {
         fn sleep(&self, _duration: Duration) {}
     }
 
-    fn test_now() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 3, 13, 12, 0, 0)
-            .single()
+    fn test_now() -> Timestamp {
+        "2026-03-13T12:00:00Z"
+            .parse::<Timestamp>()
             .expect("fixed test time should be valid")
     }
 
@@ -1392,7 +1397,7 @@ mod tests {
     fn start_etherscan_sync_run(
         user_id: UserId,
         address_id: DigitalAssetAddressId,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
     ) -> crate::db::raw_ingestion::StartedSyncRun {
         start_sync_run(
             user_id,

@@ -5,7 +5,7 @@ use crate::payments::types::FeatureEntitlements;
 use crate::wallets::{
     AccountKind, BIP44_GAP_LIMIT, DigitalAssetAccountId, KeyRole, WalletAccountId,
 };
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::str::FromStr;
 
 use crate::db::wallets::{
@@ -91,7 +91,7 @@ fn bootstrap_created_hd_account_if_needed(
     tx: &rusqlite::Transaction<'_>,
     account_id: crate::wallets::WalletAccountId,
     account: &parse::ParsedImportedNativeAccount,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), WalletDataImportDbError> {
     if account.account_kind != AccountKind::HdPubkey {
         return Ok(());
@@ -134,7 +134,7 @@ fn import_into_transaction(
     tx: &rusqlite::Transaction<'_>,
     imported_wallets: &[parse::ParsedImportedWallet],
     entitlements: &FeatureEntitlements,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<WalletDataImportResult, WalletDataImportDbError> {
     let mut state = resolve::load_import_state(tx)?;
     let creation_plan = merge::plan_import_creations(&state, imported_wallets)?;
@@ -319,7 +319,7 @@ fn import_into_transaction(
 
 fn reorder_new_admissions(
     tx: &rusqlite::Transaction<'_>,
-    mut accounts: Vec<(WalletAccountId, Option<DateTime<Utc>>, usize)>,
+    mut accounts: Vec<(WalletAccountId, Option<Timestamp>, usize)>,
     newest_timestamps_sql: &'static str,
     update_timestamp_sql: &'static str,
 ) -> Result<(), WalletDataImportDbError> {
@@ -378,10 +378,11 @@ pub(crate) fn import_wallet_data(
     user_id: UserId,
     payload_json: &str,
     entitlements: &FeatureEntitlements,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<WalletDataImportResult, WalletDataImportDbError> {
     let payload = parse::parse_payload(payload_json)?;
-    let imported_wallets = parse::parse_imported_wallets(&payload, now.date_naive())?;
+    let imported_wallets =
+        parse::parse_imported_wallets(&payload, crate::timestamps::utc_date(now))?;
 
     with_user_db_mut(user_id, |conn| {
         let tx = conn.transaction().map_err(|err| {
@@ -447,7 +448,7 @@ mod legacy_promotion_tests {
     use crate::db::account_limits::{account_state_for, classify_supported_accounts_for_user};
     use crate::db::user_db::with_user_db;
     use crate::models::UserId;
-    use chrono::{Duration, TimeZone};
+    use jiff::SignedDuration as Duration;
 
     const TEST_ACTIVE_LIMIT: usize = 10;
     const TEST_NATIVE_SEGWIT_ZPUB: &str = "zpub6qU5MALAB8Bscej9sTEkgSocaxvLzAYYeytsL9fXfv8W4BTykA99FNDNpftwXMGomwc2KatVrbXo4qXsdBC1DiNHCHGapas9enpPBo8y8Y4";
@@ -456,7 +457,7 @@ mod legacy_promotion_tests {
         user_id: UserId,
         payload_json: &str,
         active_limit: usize,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<WalletDataImportResult, WalletDataImportDbError> {
         let mut entitlements = crate::payments::types::FeatureEntitlements::free();
         entitlements.account_allowance_policy =
@@ -468,9 +469,9 @@ mod legacy_promotion_tests {
         super::import_wallet_data(user_id, payload_json, &entitlements, now)
     }
 
-    fn fixed_import_started_at() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 6, 18, 12, 0, 0)
-            .single()
+    fn fixed_import_started_at() -> Timestamp {
+        "2026-06-18T12:00:00Z"
+            .parse::<Timestamp>()
             .expect("fixed import timestamp should be valid")
     }
 
@@ -767,7 +768,7 @@ mod legacy_promotion_tests {
             tx.execute(
                 "INSERT INTO wallets (id, label, label_key, identity_source, created_at, updated_at)
                  VALUES (?1, 'Seed Wallet', 'seed wallet', 'user_provided', ?2, ?2)",
-                rusqlite::params![wallet_id.to_string(), now.to_rfc3339()],
+                rusqlite::params![wallet_id.to_string(), crate::timestamps::rfc3339(now)],
             ).map_err(|err| super::super::error::DbError::new(err.to_string()))?;
             let mut insert = tx.prepare(
                 "INSERT INTO manual_asset_accounts
@@ -780,13 +781,13 @@ mod legacy_promotion_tests {
             for index in 0..4_999 {
                 let label = format!("Seed {index:04}");
                 let admitted_at = crate::db::account_admission::format_admission_timestamp(
-                    now + chrono::Duration::microseconds(index),
+                    now + jiff::SignedDuration::from_micros(index),
                 );
                 insert.execute(rusqlite::params![
                     crate::wallets::WalletAccountId::new().to_string(),
                     wallet_id.to_string(), label, format!("manual-asset-{index:03}"),
                     format!("manual-network-{index:03}"),
-                    now.to_rfc3339(), admitted_at,
+                    crate::timestamps::rfc3339(now), admitted_at,
                 ]).map_err(|err| super::super::error::DbError::new(err.to_string()))?;
             }
             drop(insert);
@@ -903,7 +904,7 @@ mod legacy_promotion_tests {
         })
         .to_string();
         let payload = parse::parse_payload(&incoming).expect("incoming payload should parse");
-        let parsed = parse::parse_imported_wallets(&payload, now.date_naive())
+        let parsed = parse::parse_imported_wallets(&payload, crate::timestamps::utc_date(now))
             .expect("incoming wallets should parse");
         let plan = super::super::user_db::with_user_db_mut(user_id, |conn| {
             let tx = conn
@@ -1090,10 +1091,10 @@ mod legacy_promotion_tests {
         assert_eq!(manual_account_count(user_id), 1);
     }
 
-    fn account_created_at_values(user_id: crate::models::UserId) -> Vec<(String, DateTime<Utc>)> {
+    fn account_created_at_values(user_id: crate::models::UserId) -> Vec<(String, Timestamp)> {
         with_user_db(
             user_id,
-            |conn| -> Result<Vec<(String, DateTime<Utc>)>, super::super::error::DbError> {
+            |conn| -> Result<Vec<(String, Timestamp)>, super::super::error::DbError> {
                 let mut stmt = conn
                     .prepare(
                         "SELECT label, created_at
@@ -1121,13 +1122,11 @@ mod legacy_promotion_tests {
                             "manual created_at row failed: {err}"
                         ))
                     })?;
-                    let created_at = DateTime::parse_from_rfc3339(&raw_created_at)
-                        .map(|value| value.with_timezone(&Utc))
-                        .map_err(|err| {
-                            super::super::error::DbError::new(format!(
-                                "manual created_at parse failed: {err}"
-                            ))
-                        })?;
+                    let created_at = raw_created_at.parse::<Timestamp>().map_err(|err| {
+                        super::super::error::DbError::new(format!(
+                            "manual created_at parse failed: {err}"
+                        ))
+                    })?;
                     values.push((label, created_at));
                 }
                 Ok(values)
@@ -1138,10 +1137,10 @@ mod legacy_promotion_tests {
 
     fn native_account_created_at_values(
         user_id: crate::models::UserId,
-    ) -> Vec<(String, DateTime<Utc>)> {
+    ) -> Vec<(String, Timestamp)> {
         with_user_db(
             user_id,
-            |conn| -> Result<Vec<(String, DateTime<Utc>)>, super::super::error::DbError> {
+            |conn| -> Result<Vec<(String, Timestamp)>, super::super::error::DbError> {
                 let mut stmt = conn
                     .prepare(
                         "SELECT label, created_at
@@ -1169,13 +1168,11 @@ mod legacy_promotion_tests {
                             "native created_at row failed: {err}"
                         ))
                     })?;
-                    let created_at = DateTime::parse_from_rfc3339(&raw_created_at)
-                        .map(|value| value.with_timezone(&Utc))
-                        .map_err(|err| {
-                            super::super::error::DbError::new(format!(
-                                "native created_at parse failed: {err}"
-                            ))
-                        })?;
+                    let created_at = raw_created_at.parse::<Timestamp>().map_err(|err| {
+                        super::super::error::DbError::new(format!(
+                            "native created_at parse failed: {err}"
+                        ))
+                    })?;
                     values.push((label, created_at));
                 }
                 Ok(values)
@@ -1315,8 +1312,8 @@ mod legacy_promotion_tests {
         assert_eq!(values[0].0, "Manual 000");
         assert_eq!(
             values[0].1,
-            Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5)
-                .single()
+            "2026-01-02T03:04:05Z"
+                .parse::<Timestamp>()
                 .expect("expected created_at should be valid")
         );
     }
@@ -1340,8 +1337,8 @@ mod legacy_promotion_tests {
         assert_eq!(values[0].0, "ETH 001");
         assert_eq!(
             values[0].1,
-            Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5)
-                .single()
+            "2026-01-02T03:04:05Z"
+                .parse::<Timestamp>()
                 .expect("expected created_at should be valid")
         );
     }
@@ -1363,7 +1360,7 @@ mod legacy_promotion_tests {
             account_created_at_values(user_id),
             vec![
                 ("Manual 000".to_string(), now),
-                ("Manual 001".to_string(), now + Duration::microseconds(1)),
+                ("Manual 001".to_string(), now + Duration::from_micros(1)),
             ]
         );
     }
@@ -1388,7 +1385,7 @@ mod legacy_promotion_tests {
             account_created_at_values(user_id),
             vec![
                 ("Manual 000".to_string(), now),
-                ("Manual 001".to_string(), now + Duration::microseconds(1)),
+                ("Manual 001".to_string(), now + Duration::from_micros(1)),
             ]
         );
     }
@@ -1568,7 +1565,7 @@ mod legacy_promotion_tests {
     fn import_restores_manual_asset_snapshot_fields() {
         let user_id = unique_user_id();
         setup_test_user(user_id);
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let payload = r#"{
           "version":4,
           "exported_at":"2026-04-04T12:00:00Z",
@@ -1643,7 +1640,7 @@ mod legacy_promotion_tests {
     fn import_rejects_partial_manual_asset_snapshot_fields() {
         let user_id = unique_user_id();
         setup_test_user(user_id);
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let payload = r#"{
           "version":4,
           "exported_at":"2026-04-04T12:00:00Z",
@@ -1682,7 +1679,7 @@ mod legacy_promotion_tests {
     fn import_rejects_manual_asset_snapshot_precision_above_db_bound() {
         let user_id = unique_user_id();
         setup_test_user(user_id);
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let payload = r#"{
           "version":4,
           "exported_at":"2026-04-04T12:00:00Z",
@@ -1724,7 +1721,7 @@ mod legacy_promotion_tests {
     fn import_hydrates_old_structured_tezos_manual_asset_from_catalog() {
         let user_id = unique_user_id();
         setup_test_user(user_id);
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let payload = r#"{
           "version":4,
           "exported_at":"2026-04-04T12:00:00Z",

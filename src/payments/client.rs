@@ -13,8 +13,8 @@ use crate::models::UserId;
 use crate::traces::client::{
     IntegrationLabel, TracedAsyncClient, TracedClientError, TransportFailure, TransportFailureStage,
 };
-use chrono::{DateTime, Utc};
 use dioxus::logger::tracing;
+use jiff::Timestamp;
 #[cfg(all(test, not(bitgarth_db_unit_only)))]
 use once_cell::sync::Lazy;
 use reqwest::StatusCode;
@@ -233,9 +233,9 @@ pub(crate) struct CentralOrderStatusOutcome {
 pub(crate) struct CentralPaidOrderDetails {
     pub(crate) premium_access_token: String,
     pub(crate) token_id: TokenId,
-    pub(crate) subscription_valid_until: DateTime<Utc>,
-    pub(crate) token_expires_at: DateTime<Utc>,
-    pub(crate) paid_at: DateTime<Utc>,
+    pub(crate) subscription_valid_until: Timestamp,
+    pub(crate) token_expires_at: Timestamp,
+    pub(crate) paid_at: Timestamp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -249,8 +249,8 @@ pub(crate) struct CentralOrderPayment {
     pub(crate) payment_id: String,
     pub(crate) payment_attempt_id: Option<PaymentAttemptId>,
     pub(crate) status: String,
-    pub(crate) confirmed_at: Option<DateTime<Utc>>,
-    pub(crate) seen_at: Option<DateTime<Utc>>,
+    pub(crate) confirmed_at: Option<Timestamp>,
+    pub(crate) seen_at: Option<Timestamp>,
     pub(crate) paid_order_amount: PaymentAmount,
     pub(crate) paid_asset_amount: Option<CentralPaidAssetAmount>,
     pub(crate) recipient_address: Option<String>,
@@ -278,8 +278,8 @@ pub(crate) enum CentralRefreshOutcome {
     Active {
         premium_access_token: String,
         token_id: TokenId,
-        subscription_valid_until: DateTime<Utc>,
-        token_expires_at: DateTime<Utc>,
+        subscription_valid_until: Timestamp,
+        token_expires_at: Timestamp,
     },
     Revoked {
         reason: RefreshRevokedReason,
@@ -291,8 +291,8 @@ pub(crate) enum CentralTransferOutcome {
     Active {
         premium_access_token: String,
         token_id: TokenId,
-        subscription_valid_until: DateTime<Utc>,
-        token_expires_at: DateTime<Utc>,
+        subscription_valid_until: Timestamp,
+        token_expires_at: Timestamp,
     },
 }
 
@@ -300,7 +300,7 @@ pub(crate) enum CentralTransferOutcome {
 pub(crate) struct CentralHistoryOrder {
     pub(crate) order_id: PaymentOrderId,
     pub(crate) status: CentralOrderStatus,
-    pub(crate) paid_at: Option<DateTime<Utc>>,
+    pub(crate) paid_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -309,8 +309,8 @@ pub(crate) enum CentralHistoryOutcome {
         orders: Vec<CentralHistoryOrder>,
         premium_access_token: Option<String>,
         token_id: Option<TokenId>,
-        subscription_valid_until: Option<DateTime<Utc>>,
-        token_expires_at: Option<DateTime<Utc>>,
+        subscription_valid_until: Option<Timestamp>,
+        token_expires_at: Option<Timestamp>,
     },
 }
 
@@ -778,8 +778,8 @@ struct RawTransferSubscriptionResponse {
     #[serde(alias = "entitlement_token")]
     premium_access_token: Option<String>,
     token_id: Option<TokenId>,
-    subscription_valid_until: Option<DateTime<Utc>>,
-    token_expires_at: Option<DateTime<Utc>>,
+    subscription_valid_until: Option<Timestamp>,
+    token_expires_at: Option<Timestamp>,
 }
 
 impl RawTransferSubscriptionResponse {
@@ -1365,9 +1365,9 @@ struct RawOrderStatusResponse {
     #[serde(alias = "entitlement_token")]
     premium_access_token: Option<String>,
     token_id: Option<TokenId>,
-    subscription_valid_until: Option<DateTime<Utc>>,
-    token_expires_at: Option<DateTime<Utc>>,
-    paid_at: Option<DateTime<Utc>>,
+    subscription_valid_until: Option<Timestamp>,
+    token_expires_at: Option<Timestamp>,
+    paid_at: Option<Timestamp>,
 }
 
 #[derive(Deserialize)]
@@ -1390,8 +1390,8 @@ struct RawOrderPayment {
     payment_id: String,
     payment_attempt_id: Option<PaymentAttemptId>,
     status: String,
-    confirmed_at: Option<DateTime<Utc>>,
-    seen_at: Option<DateTime<Utc>>,
+    confirmed_at: Option<Timestamp>,
+    seen_at: Option<Timestamp>,
     paid_order_amount: PaymentAmount,
     paid_asset_amount: Option<RawPaidAssetAmount>,
     recipient_address: Option<String>,
@@ -1589,8 +1589,8 @@ struct RawRefreshSubscriptionResponse {
     #[serde(alias = "entitlement_token")]
     premium_access_token: Option<String>,
     token_id: Option<TokenId>,
-    subscription_valid_until: Option<DateTime<Utc>>,
-    token_expires_at: Option<DateTime<Utc>>,
+    subscription_valid_until: Option<Timestamp>,
+    token_expires_at: Option<Timestamp>,
     reason: Option<RefreshRevokedReason>,
 }
 
@@ -1635,15 +1635,15 @@ struct RawHistoryResponse {
     #[serde(alias = "entitlement_token")]
     premium_access_token: Option<String>,
     token_id: Option<TokenId>,
-    subscription_valid_until: Option<DateTime<Utc>>,
-    token_expires_at: Option<DateTime<Utc>>,
+    subscription_valid_until: Option<Timestamp>,
+    token_expires_at: Option<Timestamp>,
 }
 
 #[derive(Deserialize)]
 struct RawHistoryOrder {
     order_id: PaymentOrderId,
     status: CentralOrderStatus,
-    paid_at: Option<DateTime<Utc>>,
+    paid_at: Option<Timestamp>,
 }
 
 impl RawHistoryResponse {

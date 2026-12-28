@@ -96,7 +96,8 @@ pub(super) fn SyncControlCard(
                                         }
                                         if let Some(last_sync) = &addr_state.last_sync_at {
                                             span { class: "sync-control-address-detail muted",
-                                                " last: {last_sync}"
+                                                " last: "
+                                                {crate::timezone::format_timestamp_text(last_sync, (settings_state.timezone)(), (settings_state.date_time_format)())}
                                             }
                                         }
                                         if let Some(result) = &addr_state.last_result {

@@ -16,7 +16,7 @@ use crate::wallets::{
     Network, NormalizedExtendedPubkey, SyncedAssetId, ValidatedExtendedPubkey,
     WALLET_LABEL_MAX_LENGTH, WalletId, generate_unique_account_label,
 };
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use std::str::FromStr;
 
@@ -135,7 +135,7 @@ pub(crate) fn add_xpub_wallet(
     wallet_id: Option<WalletId>,
     wallet_label: Option<&Label>,
     active_limit: usize,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<AddXpubDbResult, DbError> {
     let mut entitlements = FeatureEntitlements::free();
     entitlements.sync_account_slots_limit = u16::try_from(active_limit).unwrap_or(u16::MAX);
@@ -159,14 +159,14 @@ pub(crate) fn add_xpub_wallet_with_account_label(
     wallet_label: Option<&Label>,
     account_label: Option<&Label>,
     entitlements: &FeatureEntitlements,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<AddXpubDbResult, DbError> {
     with_user_db_mut(user_id, |conn| {
         let tx = conn
             .transaction()
             .map_err(|e| db_error_from_sqlite("Failed to start xpub add transaction", e))?;
 
-        let timestamp = now.to_rfc3339();
+        let timestamp = crate::timestamps::rfc3339(now);
 
         // Resolve wallet affinity for this normalized key. If a wallet already
         // contains any scheme variant for the same normalized key, new scheme
@@ -346,7 +346,7 @@ mod tests {
             None,
             Some(&wallet_label("Inactive Xpub Wallet")),
             0,
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("inactive xpub account should still be created");
 

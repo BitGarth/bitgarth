@@ -73,6 +73,12 @@ def render_formula(text, product, tag, hashes, license_hash):
 def prepare(tag, tap):
     sha, _ = binary_release(tag)
     require_latest(tag)
+    git = ("git", "-C", str(tap))
+    if (Path(command(*git, "rev-parse", "--show-toplevel")).resolve() != tap.resolve()
+            or command(*git, "branch", "--show-current") != "main"):
+        raise ReleaseError("expected the tap checkout root on main")
+    command(*git, "fetch", "--no-tags", "origin", "main")
+    command(*git, "merge", "--ff-only", "FETCH_HEAD")
     paths = [tap / f"Formula/bitgarth-{product}.rb" for product in ("cli", "web")]
     originals = [read_editable(path) for path in paths]
     with tempfile.TemporaryDirectory(prefix="bitgarth-homebrew-") as temporary:

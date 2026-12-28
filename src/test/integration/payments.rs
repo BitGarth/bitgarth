@@ -4,9 +4,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use chrono::{Duration, Utc};
 use dioxus::fullstack::StatusCode;
 use ed25519_dalek::{Signer, SigningKey};
+use jiff::{SignedDuration as Duration, Timestamp};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::str::FromStr;
@@ -521,7 +521,7 @@ async fn order_status(
                 "token_id": TOKEN_ID,
                 "subscription_valid_until": claims.subscription_valid_until,
                 "token_expires_at": claims.token_expires_at,
-                "paid_at": Utc::now()
+                "paid_at": Timestamp::now()
             }))
             .into_response()
         }
@@ -539,7 +539,7 @@ async fn order_status(
                 "token_id": TOKEN_ID,
                 "subscription_valid_until": claims.subscription_valid_until,
                 "token_expires_at": claims.token_expires_at,
-                "paid_at": Utc::now()
+                "paid_at": Timestamp::now()
             }))
             .into_response()
         }
@@ -779,7 +779,7 @@ fn paid_history_payload() -> Response {
                 .expect("test capabilities should serialize"),
             "token_expires_at": claims.token_expires_at
         },
-        "orders": [{ "order_id": ORDER_ID, "status": "paid", "paid_at": Utc::now() }]
+        "orders": [{ "order_id": ORDER_ID, "status": "paid", "paid_at": Timestamp::now() }]
     }))
     .into_response()
 }
@@ -797,7 +797,7 @@ static TEST_HOLDER_ID: once_cell::sync::Lazy<Mutex<String>> =
     once_cell::sync::Lazy::new(|| Mutex::new(String::new()));
 
 fn token_claims(holder: EntitlementHolderId) -> TokenClaims {
-    let now = Utc::now();
+    let now = Timestamp::now();
     TokenClaims {
         token_id: TokenId::from_str(TOKEN_ID).expect("test token id should parse"),
         subscription_subject_id: SubscriptionSubjectId::from_str(SUBSCRIPTION_SUBJECT_ID)
@@ -807,9 +807,9 @@ fn token_claims(holder: EntitlementHolderId) -> TokenClaims {
         capability_set_id: Some("capset_premium_v1".to_string()),
         capability_schema_version: CAPABILITY_SCHEMA_VERSION_V3,
         capabilities: EntitlementCapabilities::v3_from_parts(50, 50000, true),
-        subscription_valid_until: now + Duration::days(365),
-        token_expires_at: now + Duration::days(7),
-        issued_at: now - Duration::minutes(1),
+        subscription_valid_until: now + Duration::from_hours(24 * 365),
+        token_expires_at: now + Duration::from_hours(24 * 7),
+        issued_at: now - Duration::from_mins(1),
     }
 }
 
@@ -1026,7 +1026,7 @@ async fn payment_page_refreshes_stale_entitlement_state() {
     crate::db::payments::record_payment_refresh_status(
         user_id,
         "error",
-        Utc::now() - Duration::hours(25),
+        Timestamp::now() - Duration::from_hours(25),
     )
     .expect("refresh timestamp should update");
     let refresh_count_before = mock.refresh_request_count();
@@ -1060,7 +1060,7 @@ async fn login_refreshes_stale_entitlement_state_without_blocking_login() {
     crate::db::payments::record_payment_refresh_status(
         user_id,
         "error",
-        Utc::now() - Duration::hours(25),
+        Timestamp::now() - Duration::from_hours(25),
     )
     .expect("refresh timestamp should update");
     server.post("/_app/auth/logout").await.assert_status_ok();
@@ -1122,7 +1122,7 @@ async fn login_recovers_wiped_token_state_without_user_action() {
         crate::db::payments::TokenHistoryStatus::Revoked,
         None,
         "revoked",
-        Utc::now(),
+        Timestamp::now(),
     )
     .expect("clear should succeed");
     mock.set_history_outcome(MockHistoryOutcome::OrderPaid);
@@ -1180,7 +1180,7 @@ async fn login_does_not_wait_for_central_recovery() {
         crate::db::payments::TokenHistoryStatus::Revoked,
         None,
         "revoked",
-        Utc::now(),
+        Timestamp::now(),
     )
     .expect("clear should succeed");
     let notify = Arc::new(tokio::sync::Notify::new());
@@ -1243,7 +1243,7 @@ async fn login_refresh_central_unavailable_writes_no_new_app_snapshot() {
     crate::db::payments::record_payment_refresh_status(
         user_id,
         "error",
-        Utc::now() - Duration::hours(25),
+        Timestamp::now() - Duration::from_hours(25),
     )
     .expect("refresh timestamp should update");
     server.post("/_app/auth/logout").await.assert_status_ok();
@@ -2341,7 +2341,7 @@ async fn payment_page_recovers_wiped_token_state_from_subscription_history() {
         crate::db::payments::TokenHistoryStatus::Revoked,
         None,
         "revoked",
-        Utc::now(),
+        Timestamp::now(),
     )
     .expect("clear should succeed");
 
@@ -2393,7 +2393,7 @@ async fn history_metadata_without_signed_token_does_not_grant_premium() {
         crate::db::payments::TokenHistoryStatus::Revoked,
         None,
         "revoked",
-        Utc::now(),
+        Timestamp::now(),
     )
     .expect("clear should succeed");
 
@@ -2427,7 +2427,7 @@ async fn payment_page_recovers_wiped_token_state_with_latest_failed_order() {
         crate::db::payments::TokenHistoryStatus::Revoked,
         None,
         "revoked",
-        Utc::now(),
+        Timestamp::now(),
     )
     .expect("clear should succeed");
     let failed_order_id = PaymentOrderId::from_str(FAILED_ORDER_ID).expect("order id should parse");
@@ -2444,7 +2444,7 @@ async fn payment_page_recovers_wiped_token_state_with_latest_failed_order() {
                 decimal_precision: 2,
             },
         },
-        Utc::now(),
+        Timestamp::now(),
     )
     .expect("failed order insert should succeed");
     crate::db::payments::mark_payment_order_status(
@@ -2452,7 +2452,7 @@ async fn payment_page_recovers_wiped_token_state_with_latest_failed_order() {
         failed_order_id,
         PaymentOrderStatus::Failed,
         None,
-        Utc::now() + Duration::seconds(1),
+        Timestamp::now() + Duration::from_secs(1),
     )
     .expect("failed order status should update");
 
@@ -2486,7 +2486,7 @@ async fn payment_page_recovery_failure_returns_recovery_failed_state() {
         crate::db::payments::TokenHistoryStatus::Revoked,
         None,
         "revoked",
-        Utc::now(),
+        Timestamp::now(),
     )
     .expect("clear should succeed");
 
@@ -2535,7 +2535,7 @@ async fn payment_page_recovery_central_error_keeps_retryable_status() {
         crate::db::payments::TokenHistoryStatus::Revoked,
         None,
         "revoked",
-        Utc::now(),
+        Timestamp::now(),
     )
     .expect("clear should succeed");
     mock.set_history_outcome(MockHistoryOutcome::ServerError);
@@ -2566,7 +2566,7 @@ async fn payment_page_recovery_failure_is_throttled() {
         crate::db::payments::TokenHistoryStatus::Revoked,
         None,
         "revoked",
-        Utc::now(),
+        Timestamp::now(),
     )
     .expect("clear should succeed");
 
@@ -2601,7 +2601,7 @@ async fn manual_reconcile_bypasses_recovery_failed_throttle() {
         crate::db::payments::TokenHistoryStatus::Revoked,
         None,
         "revoked",
-        Utc::now(),
+        Timestamp::now(),
     )
     .expect("clear should succeed");
 
@@ -2828,7 +2828,7 @@ async fn refresh_token_superseded_with_expired_local_token_clears_not_active() {
         .expect("subject should exist");
 
     // Generate a token that expired 1 day ago.
-    let now = Utc::now();
+    let now = Timestamp::now();
     let expired_claims = TokenClaims {
         token_id: TokenId::from_str(TOKEN_ID).expect("test token id should parse"),
         subscription_subject_id: SubscriptionSubjectId::from_str(SUBSCRIPTION_SUBJECT_ID)
@@ -2838,16 +2838,18 @@ async fn refresh_token_superseded_with_expired_local_token_clears_not_active() {
         capability_set_id: Some("capset_premium_v1".to_string()),
         capability_schema_version: CAPABILITY_SCHEMA_VERSION_V3,
         capabilities: EntitlementCapabilities::v3_from_parts(50, 50000, true),
-        subscription_valid_until: now + Duration::days(365),
-        token_expires_at: now - Duration::days(1),
-        issued_at: now - Duration::days(8),
+        subscription_valid_until: now + Duration::from_hours(24 * 365),
+        token_expires_at: now - Duration::from_hours(24),
+        issued_at: now - Duration::from_hours(24 * 8),
     };
     let expired_token = sign_token(&expired_claims);
     crate::db::payments::set_active_token_for_test(
         user_id,
         Some(&expired_token),
-        Some(&(now - Duration::days(1)).to_rfc3339()),
-        Some(&(now - Duration::days(8)).to_rfc3339()),
+        Some(&crate::timestamps::rfc3339(now - Duration::from_hours(24))),
+        Some(&crate::timestamps::rfc3339(
+            now - Duration::from_hours(24 * 8),
+        )),
     )
     .expect("set active token should succeed");
 
@@ -2917,7 +2919,7 @@ async fn state_local_endpoint_returns_active_state_without_contacting_central() 
     crate::db::payments::record_payment_refresh_status(
         user_id,
         "error",
-        Utc::now() - Duration::hours(25),
+        Timestamp::now() - Duration::from_hours(25),
     )
     .expect("refresh timestamp should update");
     let refresh_before = mock.refresh_request_count();
@@ -2964,7 +2966,7 @@ async fn state_local_endpoint_returns_in_flight_order_without_contacting_central
 async fn state_local_failed_order_keeps_free_entitlements() {
     let server = setup_test_server();
     let user_id = registered_user_id(&server).await;
-    let now = Utc::now();
+    let now = Timestamp::now();
     crate::db::payments::load_or_create_payment_subject(user_id, now)
         .expect("subject should be created");
     let failed_order_id = PaymentOrderId::from_str(FAILED_ORDER_ID).expect("order id should parse");
@@ -2989,7 +2991,7 @@ async fn state_local_failed_order_keeps_free_entitlements() {
         failed_order_id,
         PaymentOrderStatus::Failed,
         None,
-        now + Duration::seconds(1),
+        now + Duration::from_secs(1),
     )
     .expect("order status should update");
 
@@ -3006,7 +3008,7 @@ async fn state_local_failed_order_keeps_free_entitlements() {
 async fn state_local_expired_order_keeps_free_entitlements() {
     let server = setup_test_server();
     let user_id = registered_user_id(&server).await;
-    let now = Utc::now();
+    let now = Timestamp::now();
     crate::db::payments::load_or_create_payment_subject(user_id, now)
         .expect("subject should be created");
     let expired_order_id =
@@ -3032,7 +3034,7 @@ async fn state_local_expired_order_keeps_free_entitlements() {
         expired_order_id,
         PaymentOrderStatus::Expired,
         None,
-        now + Duration::seconds(1),
+        now + Duration::from_secs(1),
     )
     .expect("order status should update");
 

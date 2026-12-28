@@ -6,9 +6,9 @@ use super::sync_state::{
 use crate::backend::get_sync_state;
 use crate::transactions::{TransactionSyncEvent, TransactionSyncEventType};
 use crate::{AuthState, BannerState};
-use chrono::{DateTime, Utc};
 use dioxus::document::eval;
 use dioxus::prelude::*;
+use jiff::Timestamp;
 
 #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
 pub(super) const SYNC_BRIDGE_CLEANUP_SCRIPT: &str = r#"
@@ -74,7 +74,7 @@ cleanup();
 #[derive(Clone, Copy)]
 pub(crate) struct SyncBridgeSignals {
     pub(crate) account_sync_state: AccountSyncStateSignal,
-    pub(crate) account_sync_now: Signal<Option<DateTime<Utc>>>,
+    pub(crate) account_sync_now: Signal<Option<Timestamp>>,
     pub(crate) global_sync_in_progress: Signal<bool>,
     pub(crate) last_run_completion: Signal<Option<SyncRunCompletion>>,
     pub(crate) action_error: Signal<Option<String>>,
@@ -117,7 +117,7 @@ pub(crate) fn use_sync_event_bridge(
                     }
                     SyncBridgeMessage::StreamError | SyncBridgeMessage::StreamUnavailable => {}
                     SyncBridgeMessage::PollTick => {
-                        account_sync_now.set(Some(Utc::now()));
+                        account_sync_now.set(Some(Timestamp::now()));
                         match get_sync_state().await {
                             Ok(snapshot) => {
                                 let was_running = *global_sync_in_progress.peek();
@@ -152,7 +152,7 @@ pub(crate) fn use_sync_event_bridge(
                         if event_name != sync_event.event_name() {
                             continue;
                         }
-                        account_sync_now.set(Some(Utc::now()));
+                        account_sync_now.set(Some(Timestamp::now()));
                         match sync_event.event_type {
                             TransactionSyncEventType::Snapshot => {
                                 if let Some(snapshot) = sync_event.snapshot.as_ref() {

@@ -2,7 +2,7 @@ use crate::db::error::DbError;
 use crate::db::user_db::with_user_db_mut;
 use crate::models::UserId;
 use crate::wallets::DigitalAssetAddressId;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -71,7 +71,7 @@ pub(crate) struct RecordRawObservationSetRequest {
     pub(crate) source_connection_id: SourceConnectionId,
     pub(crate) grouping_kind: RawObservationSetGroupingKind,
     pub(crate) grouping_metadata_json: RawObservationMetadataJson,
-    pub(crate) observed_at: DateTime<Utc>,
+    pub(crate) observed_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,8 +95,8 @@ fn insert_raw_observation_set_tx(
             request.source_connection_id.to_string(),
             request.grouping_kind.as_db_value(),
             request.grouping_metadata_json.as_str(),
-            request.observed_at.to_rfc3339(),
-            request.observed_at.to_rfc3339(),
+            crate::timestamps::rfc3339(request.observed_at),
+            crate::timestamps::rfc3339(request.observed_at),
         ],
     )
     .map_err(|err| DbError::from_rusqlite_error("Failed to insert raw observation set", err))?;
@@ -138,7 +138,7 @@ pub(crate) struct RecordRawMempoolPageObservationRequest {
     pub(crate) source_connection_id: SourceConnectionId,
     pub(crate) metadata: MempoolPageObservationMetadata,
     pub(crate) raw_version_ids: Vec<RawMempoolTransactionVersionId>,
-    pub(crate) observed_at: DateTime<Utc>,
+    pub(crate) observed_at: Timestamp,
 }
 
 pub(crate) fn record_raw_mempool_page_observation(

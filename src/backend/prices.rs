@@ -1,5 +1,5 @@
-use chrono::{DateTime, NaiveDate, Utc};
 use dioxus::prelude::*;
+use jiff::{Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
 
 use super::ApiErrorEnvelope;
@@ -34,9 +34,6 @@ use crate::services::price_overrides::{
 use crate::wallets::SyncedAssetId;
 use crate::wallets::{ReportDateParam, ReportTimezoneParam, WalletId};
 #[cfg(feature = "server")]
-use chrono::Datelike;
-
-#[cfg(feature = "server")]
 use axum_extra::extract::cookie::CookieJar;
 #[cfg(feature = "server")]
 use dioxus::logger::tracing;
@@ -47,10 +44,10 @@ pub(crate) type PriceOverrideError = ApiErrorEnvelope;
 pub(crate) struct PriceOverrideView {
     pub subject: PriceSubject,
     pub quote_currency: CurrencyCode,
-    pub price_time_utc: DateTime<Utc>,
+    pub price_time_utc: Timestamp,
     pub price: String,
     pub source_note: Option<String>,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -115,7 +112,7 @@ pub(crate) struct HoldingsReportPriceRow {
 pub(crate) enum PriceSourceView {
     UserOverride {
         source_note: Option<String>,
-        updated_at: DateTime<Utc>,
+        updated_at: Timestamp,
     },
     ProviderPrice {
         provider: String,
@@ -207,7 +204,7 @@ fn load_user_timezone(user_id: crate::models::UserId) -> Result<UserTimezone, Pr
         db::load_settings(user_id).map_err(|err| internal_error("load_settings", err))?;
     Ok(settings
         .timezone
-        .unwrap_or_else(|| UserTimezone::from(chrono_tz::Tz::UTC)))
+        .unwrap_or(crate::models::UserTimezone::UTC))
 }
 
 #[cfg(feature = "server")]
@@ -288,8 +285,8 @@ pub(crate) async fn list_price_overrides(
     subject_type: String,
     subject_id: String,
     quote_currency: CurrencyCode,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
+    from: Timestamp,
+    to: Timestamp,
 ) -> Result<Vec<PriceOverrideView>, PriceOverrideError> {
     let initialized_session = current_session(&cookies)?;
     list_price_overrides_for_user(
@@ -309,8 +306,8 @@ pub(crate) async fn list_price_overrides_for_user(
     subject_type: String,
     subject_id: String,
     quote_currency: CurrencyCode,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
+    from: Timestamp,
+    to: Timestamp,
 ) -> Result<Vec<PriceOverrideView>, PriceOverrideError> {
     let subject = parse_price_subject(&subject_type, &subject_id)?;
     validate_override_subject(user_id, &subject)?;
@@ -333,7 +330,7 @@ pub(crate) async fn upsert_price_override_for_user(
     input: UpsertPriceOverrideInput,
 ) -> Result<PriceOverrideView, PriceOverrideError> {
     let entitlements =
-        crate::payments::entitlements::load_feature_entitlements(user_id, Utc::now())
+        crate::payments::entitlements::load_feature_entitlements(user_id, Timestamp::now())
             .map_err(|err| internal_error("load_feature_entitlements", err))?;
     ensure_price_override_mutation_allowed(&entitlements)?;
     validate_override_subject(user_id, &input.subject)?;
@@ -353,7 +350,7 @@ pub(crate) async fn upsert_price_override_for_user(
             price,
             source_note,
         },
-        Utc::now(),
+        Timestamp::now(),
     )
     .map_err(|err| internal_error("upsert_price_override", err))?;
     Ok(PriceOverrideView::from(record))
@@ -373,7 +370,7 @@ pub(crate) async fn delete_price_override_for_user(
     input: DeletePriceOverrideInput,
 ) -> Result<(), PriceOverrideError> {
     let entitlements =
-        crate::payments::entitlements::load_feature_entitlements(user_id, Utc::now())
+        crate::payments::entitlements::load_feature_entitlements(user_id, Timestamp::now())
             .map_err(|err| internal_error("load_feature_entitlements", err))?;
     ensure_price_override_mutation_allowed(&entitlements)?;
     validate_override_subject(user_id, &input.subject)?;
@@ -685,7 +682,8 @@ fn resolve_boundary_views_for_subjects(
     let next_from = context
         .from
         .into_naive_date()
-        .succ_opt()
+        .tomorrow()
+        .ok()
         .ok_or_else(|| validation_error("from", "Report date is out of range".to_string()))?;
     let next_opening_at = report_boundary_utc(
         ReportDateParam::from_naive_date(next_from),
@@ -700,7 +698,8 @@ fn resolve_boundary_views_for_subjects(
     let next_to = context
         .to
         .into_naive_date()
-        .succ_opt()
+        .tomorrow()
+        .ok()
         .ok_or_else(|| validation_error("to", "Report date is out of range".to_string()))?;
     let next_closing_day_start = report_boundary_utc(
         ReportDateParam::from_naive_date(next_to),
@@ -744,14 +743,13 @@ pub(crate) async fn list_resolved_prices_for_report(
 ) -> Result<Vec<ResolvedPriceView>, PriceOverrideError> {
     let initialized_session = current_session(&cookies)?;
     let user_id = initialized_session.session.user_id;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let entitlements = crate::payments::entitlements::load_feature_entitlements(user_id, now)
         .map_err(|err| internal_error("load_feature_entitlements", err))?;
     let requested_from = from.into_naive_date();
     let requested_to = to.into_naive_date();
     let user_timezone = timezone.into_user_timezone();
-    let timezone_for_today: chrono_tz::Tz = user_timezone.into();
-    let today = now.with_timezone(&timezone_for_today).date_naive();
+    let today = now.to_zoned(user_timezone.zone()).date();
     let access_decision = crate::report_access::decide_report_access(
         crate::report_dates::LocalReportDateRange::new(requested_from, requested_to)
             .map_err(|err| validation_error("to", err.to_string()))?,
@@ -805,14 +803,13 @@ pub(crate) async fn list_resolved_prices_for_holdings_report(
 ) -> Result<Vec<ResolvedPriceView>, PriceOverrideError> {
     let initialized_session = current_session(&cookies)?;
     let user_id = initialized_session.session.user_id;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let entitlements = crate::payments::entitlements::load_feature_entitlements(user_id, now)
         .map_err(|err| internal_error("load_feature_entitlements", err))?;
     let requested_from = from.into_naive_date();
     let requested_to = to.into_naive_date();
     let user_timezone = timezone.into_user_timezone();
-    let timezone_for_today: chrono_tz::Tz = user_timezone.into();
-    let today = now.with_timezone(&timezone_for_today).date_naive();
+    let today = now.to_zoned(user_timezone.zone()).date();
     let access_decision = crate::report_access::decide_report_access(
         crate::report_dates::LocalReportDateRange::new(requested_from, requested_to)
             .map_err(|err| validation_error("to", err.to_string()))?,
@@ -880,11 +877,11 @@ pub(crate) struct PriceHistoryView {
     pub(crate) assets: Vec<HeldAssetView>,
     pub(crate) selected: Option<CatalogAssetKey>,
     pub(crate) currency: CurrencyCode,
-    pub(crate) resolved_from: NaiveDate,
-    pub(crate) resolved_to: NaiveDate,
+    pub(crate) resolved_from: Date,
+    pub(crate) resolved_to: Date,
     pub(crate) access: crate::report_access::ReportAccessView,
-    pub(crate) default_this_year_from: NaiveDate,
-    pub(crate) default_this_year_to: NaiveDate,
+    pub(crate) default_this_year_from: Date,
+    pub(crate) default_this_year_to: Date,
     pub(crate) entries: Vec<PriceHistoryEntry>,
     pub(crate) page: u32,
     pub(crate) total_entries: u32,
@@ -958,9 +955,8 @@ pub(crate) async fn get_price_history_for_user(
     let currency = settings.currency.unwrap_or_else(|| {
         crate::settings::default_currency(settings.language.unwrap_or_default())
     });
-    let now = Utc::now();
-    let tz: chrono_tz::Tz = timezone.into();
-    let default_range = year_to_date(now.with_timezone(&tz).date_naive())
+    let now = Timestamp::now();
+    let default_range = year_to_date(now.to_zoned(timezone.zone()).date())
         .ok_or_else(|| internal_error("price_history_default_range", now))?;
     let requested = LocalReportDateRange::new(
         from.map_or(default_range.from(), ReportDateParam::into_naive_date),
@@ -1058,8 +1054,8 @@ pub(crate) async fn get_price_history_for_user(
 }
 
 #[cfg(feature = "server")]
-fn year_to_date(today: NaiveDate) -> Option<LocalReportDateRange> {
-    LocalReportDateRange::new(NaiveDate::from_ymd_opt(today.year(), 1, 1)?, today).ok()
+fn year_to_date(today: Date) -> Option<LocalReportDateRange> {
+    LocalReportDateRange::new(Date::new(today.year(), 1, 1).ok()?, today).ok()
 }
 
 #[cfg(feature = "server")]
@@ -1115,7 +1111,7 @@ struct PriceHistoryRequest<'a> {
     own_range: Option<LocalReportDateRange>,
     /// `None` keeps the shared prices database closed.
     shared_range: Option<LocalReportDateRange>,
-    now: DateTime<Utc>,
+    now: Timestamp,
     sort: PriceHistorySort,
     page: u32,
 }
@@ -1151,40 +1147,40 @@ fn load_price_history_page(
     };
 
     let own = match request.own_range {
-        Some(range) => {
-            let tz: chrono_tz::Tz = request.timezone.into();
-            db::list_price_overrides_in_range(
-                request.user_id,
-                PriceSubject::CatalogAsset(request.key.clone()),
-                request.currency,
-                local_report_date_to_utc_boundary(
-                    range.from(),
-                    request.timezone,
-                    DateBoundaryKind::StartOfDay,
-                ),
-                local_report_date_to_utc_boundary(
-                    range.to(),
-                    request.timezone,
-                    DateBoundaryKind::EndOfDay,
-                ),
-            )
-            .map_err(|err| internal_error("list_price_overrides_for_history", err))?
-            .into_iter()
-            .map(|record| OwnPrice {
-                local_date: record.price_time_utc.with_timezone(&tz).date_naive(),
-                at: record.price_time_utc,
-                price: record.price,
-                note: record.source_note,
-            })
-            .collect()
-        }
+        Some(range) => db::list_price_overrides_in_range(
+            request.user_id,
+            PriceSubject::CatalogAsset(request.key.clone()),
+            request.currency,
+            local_report_date_to_utc_boundary(
+                range.from(),
+                request.timezone,
+                DateBoundaryKind::StartOfDay,
+            ),
+            local_report_date_to_utc_boundary(
+                range.to(),
+                request.timezone,
+                DateBoundaryKind::EndOfDay,
+            ),
+        )
+        .map_err(|err| internal_error("list_price_overrides_for_history", err))?
+        .into_iter()
+        .map(|record| OwnPrice {
+            local_date: record
+                .price_time_utc
+                .to_zoned(request.timezone.zone())
+                .date(),
+            at: record.price_time_utc,
+            price: record.price,
+            note: record.source_note,
+        })
+        .collect(),
         None => Vec::new(),
     };
 
     Ok(build_price_history_page(
         daily,
         own,
-        request.now.date_naive(),
+        crate::timestamps::utc_date(request.now),
         request.sort,
         usize::try_from(request.page).unwrap_or(usize::MAX),
     ))
@@ -1257,12 +1253,9 @@ mod price_history_tests {
 
     #[test]
     fn default_range_is_year_to_date() {
-        let today = NaiveDate::from_ymd_opt(2026, 11, 9).expect("date");
+        let today = Date::new(2026, 11, 9).expect("date");
         let range = year_to_date(today).expect("range");
-        assert_eq!(
-            range.from(),
-            NaiveDate::from_ymd_opt(2026, 1, 1).expect("date")
-        );
+        assert_eq!(range.from(), Date::new(2026, 1, 1).expect("date"));
         assert_eq!(range.to(), today);
     }
 }
@@ -1277,8 +1270,8 @@ mod holdings_price_tests {
         PriceSubject::CatalogAsset(CatalogAssetKey::from_trusted(id.to_string()))
     }
 
-    fn date(year: i32, month: u32, day: u32) -> chrono::NaiveDate {
-        chrono::NaiveDate::from_ymd_opt(year, month, day).expect("valid date")
+    fn date(year: i16, month: i8, day: i8) -> jiff::civil::Date {
+        jiff::civil::Date::new(year, month, day).expect("valid date")
     }
 
     #[test]
@@ -1343,7 +1336,7 @@ mod holdings_price_tests {
         let resolved = resolved_prices_for_holdings_report_price_rows(
             crate::models::UserId::new(),
             &report,
-            crate::models::UserTimezone::from(chrono_tz::Tz::UTC),
+            crate::models::UserTimezone::UTC,
             &price_rows,
         )
         .expect("no price storage needed");
@@ -1362,15 +1355,13 @@ mod tests {
         )
     }
 
-    fn fixed_time(raw: &str) -> DateTime<Utc> {
-        chrono::DateTime::parse_from_rfc3339(raw)
-            .expect("time")
-            .with_timezone(&Utc)
+    fn fixed_time(raw: &str) -> Timestamp {
+        raw.parse::<jiff::Timestamp>().expect("time")
     }
 
     fn provider_record(
         asset_id: &str,
-        date: chrono::NaiveDate,
+        date: jiff::civil::Date,
         price: &str,
     ) -> db::DailyPricePointRecord {
         db::DailyPricePointRecord {
@@ -1445,7 +1436,7 @@ mod tests {
         };
         let provider = provider_record(
             "ethereum",
-            chrono::NaiveDate::from_ymd_opt(2025, 1, 1).expect("date"),
+            jiff::civil::Date::new(2025, 1, 1).expect("date"),
             "2800",
         );
 
@@ -1470,7 +1461,7 @@ mod tests {
         let subject = catalog_subject("ethereum");
         let provider = provider_record(
             "ethereum",
-            chrono::NaiveDate::from_ymd_opt(2025, 1, 1).expect("date"),
+            jiff::civil::Date::new(2025, 1, 1).expect("date"),
             "2800",
         );
 
@@ -1499,8 +1490,9 @@ mod tests {
 
     #[test]
     fn report_price_resolver_skips_shared_lookup_when_source_is_off() {
-        let date =
-            ReportDateParam::from_naive_date(fixed_time("2025-01-01T00:00:00Z").date_naive());
+        let date = ReportDateParam::from_naive_date(crate::timestamps::utc_date(fixed_time(
+            "2025-01-01T00:00:00Z",
+        )));
         let context = BoundaryResolutionContext {
             user_id: crate::models::UserId::new(),
             coingecko: None,
@@ -1518,12 +1510,10 @@ mod tests {
 
     #[test]
     fn report_price_provider_lookup_request_uses_report_dates() {
-        let from = ReportDateParam::from_naive_date(
-            chrono::NaiveDate::from_ymd_opt(2025, 1, 1).expect("date"),
-        );
-        let to = ReportDateParam::from_naive_date(
-            chrono::NaiveDate::from_ymd_opt(2025, 12, 31).expect("date"),
-        );
+        let from =
+            ReportDateParam::from_naive_date(jiff::civil::Date::new(2025, 1, 1).expect("date"));
+        let to =
+            ReportDateParam::from_naive_date(jiff::civil::Date::new(2025, 12, 31).expect("date"));
         let quote = CurrencyCode::from_code("USD").expect("USD");
 
         let opening = provider_price_query_for_subject(
@@ -1544,12 +1534,12 @@ mod tests {
         assert_eq!(opening.quote_currency, quote);
         assert_eq!(
             opening.date_utc,
-            chrono::NaiveDate::from_ymd_opt(2025, 1, 1).expect("date")
+            jiff::civil::Date::new(2025, 1, 1).expect("date")
         );
         assert_eq!(closing.quote_currency, quote);
         assert_eq!(
             closing.date_utc,
-            chrono::NaiveDate::from_ymd_opt(2025, 12, 31).expect("date")
+            jiff::civil::Date::new(2025, 12, 31).expect("date")
         );
     }
 }

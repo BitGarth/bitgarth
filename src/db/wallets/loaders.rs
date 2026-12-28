@@ -42,7 +42,7 @@ pub(crate) struct AccountAddressesPageRow {
     pub derivation_change: Option<u32>,
     pub derivation_index: Option<u32>,
     pub sync_status: AccountAddressSyncStatus,
-    pub sync_last_completed_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub sync_last_completed_at: Option<jiff::Timestamp>,
     pub sync_last_error: Option<SyncErrorMessage>,
     pub transaction_count: TransactionCount,
     pub reported_transaction_count: Option<TransactionCount>,
@@ -76,9 +76,9 @@ pub(crate) struct ManualAssetAccountRow {
     pub precision_source: String,
     pub coingecko_platform_id: Option<String>,
     pub provider_platform_asset_ref: Option<String>,
-    pub admitted_at: chrono::DateTime<chrono::Utc>,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub admitted_at: jiff::Timestamp,
+    pub created_at: jiff::Timestamp,
+    pub updated_at: jiff::Timestamp,
 }
 
 pub(crate) fn account_exists(
@@ -838,7 +838,7 @@ mod tests {
             .expect("network id"),
         }
     }
-    use chrono::{NaiveDate, TimeZone};
+    use jiff::civil::Date;
 
     fn seed_test_eth_address() -> EthAddress {
         let raw = RawEthAddress::new("0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed".to_string());
@@ -859,11 +859,11 @@ mod tests {
         user_id: UserId,
         wallet_id: WalletId,
         fixture: ManualAssetAccountFixture<'_>,
-        now: chrono::DateTime<chrono::Utc>,
+        now: jiff::Timestamp,
     ) -> crate::wallets::WalletAccountId {
         let account_id = crate::wallets::WalletAccountId::new();
         let label_key = fixture.label.to_ascii_lowercase();
-        let timestamp = now.to_rfc3339();
+        let timestamp = crate::timestamps::rfc3339(now);
 
         with_user_db_mut(user_id, |conn| -> Result<(), DbError> {
             conn.execute(
@@ -901,7 +901,7 @@ mod tests {
     fn setup_user_with_wallet_manual_ada() -> (UserId, WalletId) {
         let user_id = unique_user_id();
         setup_test_user(user_id);
-        let now = chrono::Utc.with_ymd_and_hms(2026, 2, 1, 12, 0, 0).unwrap();
+        let now = "2026-02-01T12:00:00Z".parse::<jiff::Timestamp>().unwrap();
 
         let eth_response = crate::db::wallets::single_address::add_ethereum_address(
             user_id,
@@ -936,8 +936,8 @@ mod tests {
 
     fn setup_user_with_wallet_manual_ada_assertion() -> (UserId, WalletId) {
         let (user_id, wallet_id) = setup_user_with_wallet_manual_ada();
-        let assert_time = chrono::Utc.with_ymd_and_hms(2026, 2, 5, 12, 0, 0).unwrap();
-        let asserted_on = NaiveDate::from_ymd_opt(2026, 2, 5).expect("valid date");
+        let assert_time = "2026-02-05T12:00:00Z".parse::<jiff::Timestamp>().unwrap();
+        let asserted_on = Date::new(2026, 2, 5).expect("valid date");
 
         // Find the manual ADA account that was inserted by setup
         let manual_ada_id = with_user_db_mut::<_, _, DbError>(user_id, |conn| {
@@ -1008,8 +1008,8 @@ mod tests {
                     coingecko_id: "cardano",
                     label,
                 },
-                chrono::Utc
-                    .with_ymd_and_hms(at.0, at.1, at.2, 12, 0, 0)
+                jiff::tz::Offset::UTC
+                    .to_timestamp(jiff::civil::datetime(at.0, at.1, at.2, 12, 0, 0, 0))
                     .unwrap(),
             );
         }
@@ -1051,7 +1051,7 @@ mod tests {
     fn wallet_loader_accepts_catalog_only_manual_asset_rows() {
         let user_id = unique_user_id();
         setup_test_user(user_id);
-        let now = chrono::Utc.with_ymd_and_hms(2026, 2, 2, 12, 0, 0).unwrap();
+        let now = "2026-02-02T12:00:00Z".parse::<jiff::Timestamp>().unwrap();
         let eth_response = crate::db::wallets::single_address::add_ethereum_address(
             user_id,
             &seed_test_eth_address(),
@@ -1103,8 +1103,8 @@ mod tests {
         assert_eq!(history.unit_code.as_str(), "ALGO");
         assert_eq!(history.decimal_precision.as_u8(), 6);
 
-        let from = NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date");
-        let to = NaiveDate::from_ymd_opt(2026, 12, 31).expect("valid date");
+        let from = Date::new(2026, 1, 1).expect("valid date");
+        let to = Date::new(2026, 12, 31).expect("valid date");
         let report_rows = load_manual_asset_wallet_report_rows(user_id, wallet_id, from, to)
             .expect("manual ALGO report rows should load");
         let algo_report = report_rows
@@ -1118,8 +1118,8 @@ mod tests {
     fn report_rows_use_catalog_scale_for_manual_assets() {
         let (user_id, wallet_id) = setup_user_with_wallet_manual_ada_assertion();
 
-        let from = NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date");
-        let to = NaiveDate::from_ymd_opt(2026, 12, 31).expect("valid date");
+        let from = Date::new(2026, 1, 1).expect("valid date");
+        let to = Date::new(2026, 12, 31).expect("valid date");
         let rows = load_manual_asset_wallet_report_rows(user_id, wallet_id, from, to)
             .expect("report rows should load");
 

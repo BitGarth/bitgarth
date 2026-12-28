@@ -6,8 +6,7 @@ use crate::backend::{
 use crate::components::formatting::{format_date_for_display, format_number_for_display};
 use crate::components::wallets::truncate_reference_with_lengths;
 use crate::legal::TERMS_URL;
-use crate::models::DateTimeFormat;
-use crate::models::NumberFormat;
+use crate::models::{DateTimeFormat, NumberFormat, UserTimezone};
 use crate::payments::views::{
     AppCompatibilityStatusView, AppCompatibilityView, BulletSegmentView, PaymentCatalogView,
     PaymentOptionView, PaymentOrderHistoryView, PaymentOrderStatusView, PaymentStateStatus,
@@ -17,10 +16,10 @@ use crate::payments::views::{
 use crate::settings::SettingsState;
 use crate::timezone::format_timestamp;
 use crate::{AuthState, AuthStatus, Route};
-use chrono::{DateTime, Utc};
 use dioxus::document::eval;
 use dioxus::logger::tracing;
 use dioxus::prelude::*;
+use jiff::Timestamp;
 
 use super::{CheckIcon, CopyFeedback, CopyIcon, ExternalLinkIcon, RefreshIcon, use_copy_feedback};
 
@@ -28,10 +27,14 @@ const ATLOS_SCRIPT_URL: &str = "https://atlos.io/packages/app/atlos.js";
 
 // ─────────────────────────── helpers ───────────────────────────
 
-fn format_rfc3339_as_display_date(raw: &str) -> Option<String> {
-    DateTime::parse_from_rfc3339(raw)
+fn format_rfc3339_as_display_date(
+    raw: &str,
+    timezone: UserTimezone,
+    format: DateTimeFormat,
+) -> Option<String> {
+    raw.parse::<Timestamp>()
         .ok()
-        .map(|dt| format_date_for_display(dt.naive_utc().date(), DateTimeFormat::MonthDayYear12))
+        .map(|dt| format_date_for_display(timezone.local_date(dt), format))
 }
 
 fn build_widget_script(start: &PremiumOrderLaunchView) -> Result<String, String> {
@@ -874,6 +877,10 @@ fn PaymentsBody(
     on_dismiss_sync_warning: EventHandler<()>,
     on_retry_catalog: EventHandler<()>,
 ) -> Element {
+    let settings = use_context::<SettingsState>();
+    let paid_through = view.paid_through.as_deref().and_then(|raw| {
+        format_rfc3339_as_display_date(raw, (settings.timezone)(), (settings.date_time_format)())
+    });
     let in_flight = is_in_flight_status(view.status);
     let terminal = is_terminal_inflow_status(view.status);
     // Status panel only renders when the user actually needs an action from
@@ -982,10 +989,7 @@ fn PaymentsBody(
                     tiers: payment_tiers.clone(),
                     options: payment_options.clone(),
                     current_tier: view.tier.clone(),
-                    paid_through: view
-                        .paid_through
-                        .as_deref()
-                        .and_then(format_rfc3339_as_display_date),
+                    paid_through: paid_through.clone(),
                     selected_term,
                     is_dimmed: in_flight,
                     disable_buys: grid_disabled,
@@ -1027,6 +1031,7 @@ fn PaymentsBody(
 
             CurrentPlanLine {
                 view: view.clone(),
+                paid_through,
                 acting,
                 on_refresh,
             }
@@ -1048,15 +1053,16 @@ fn PaymentsBody(
 /// on `PaymentStateView`, so plan identity, the paid-through date, and the
 /// refresh control keep a home regardless of catalog contents.
 #[component]
-fn CurrentPlanLine(view: PaymentStateView, acting: bool, on_refresh: EventHandler<()>) -> Element {
+fn CurrentPlanLine(
+    view: PaymentStateView,
+    paid_through: Option<String>,
+    acting: bool,
+    on_refresh: EventHandler<()>,
+) -> Element {
     let is_active = matches!(
         view.status,
         PaymentStateStatus::Active | PaymentStateStatus::ActiveWithSyncWarning
     );
-    let paid_through = view
-        .paid_through
-        .as_deref()
-        .and_then(format_rfc3339_as_display_date);
 
     rsx! {
         section {
@@ -1800,9 +1806,9 @@ fn PaymentOrderHistoryRow(order: PaymentOrderHistoryView) -> Element {
     let date_time_format = (settings_state.date_time_format)();
     let timezone = (settings_state.timezone)();
     let format_raw = |raw: &str| {
-        DateTime::parse_from_rfc3339(raw)
+        raw.parse::<Timestamp>()
             .ok()
-            .map(|dt| format_timestamp(&dt.with_timezone(&Utc), timezone.into(), date_time_format))
+            .map(|dt| format_timestamp(&dt, timezone, date_time_format))
     };
     let order_date = match (order.paid_at.as_deref(), order.created_at.as_deref()) {
         (Some(paid_at), _) => format_raw(paid_at).map(|date| format!("Paid {date}")),
@@ -1996,9 +2002,9 @@ fn PaymentSummary(
     let timezone = (settings_state.timezone)();
 
     let confirmed_at = summary.confirmed_at.as_deref().and_then(|raw| {
-        DateTime::parse_from_rfc3339(raw)
+        raw.parse::<Timestamp>()
             .ok()
-            .map(|dt| format_timestamp(&dt.with_timezone(&Utc), timezone.into(), date_time_format))
+            .map(|dt| format_timestamp(&dt, timezone, date_time_format))
     });
 
     let amount_received = match (
@@ -2097,7 +2103,6 @@ mod tests {
     #[cfg(feature = "server")]
     use crate::settings::{SettingsState, default_currency};
     #[cfg(feature = "server")]
-    use chrono_tz::Tz;
     #[cfg(feature = "server")]
     use dioxus::prelude::{
         Element, EventHandler, VirtualDom, rsx, use_context_provider, use_signal,
@@ -2237,7 +2242,7 @@ mod tests {
             let date_time_format = use_signal(|| DateTimeFormat::MonthDayYear12);
             let number_format = use_signal(|| NumberFormat::DotComma);
             let currency = use_signal(|| default_currency(crate::i18n::Locale::English));
-            let timezone = use_signal(|| UserTimezone::from(Tz::UTC));
+            let timezone = use_signal(|| UserTimezone::UTC);
             let session_duration = use_signal(SessionDuration::default);
             let mempool_base_url = use_signal(|| None);
             let etherscan_base_url = use_signal(|| None);
@@ -2299,9 +2304,14 @@ mod tests {
     }
 
     #[test]
-    fn rfc3339_formats_as_month_day_year() {
-        let formatted = format_rfc3339_as_display_date("2027-04-16T12:00:00Z").unwrap();
-        assert_eq!(formatted, "Apr 16, 2027");
+    fn paid_through_follows_local_date_and_format() {
+        let formatted = format_rfc3339_as_display_date(
+            "2027-04-16T00:00:00Z",
+            "America/New_York".parse().unwrap(),
+            DateTimeFormat::DayMonthYear24,
+        )
+        .unwrap();
+        assert_eq!(formatted, "15/04/2027");
     }
 
     #[test]

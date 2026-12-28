@@ -185,16 +185,17 @@ fn synthetic_failed_child_summary(
     integration_id: SyncIntegrationId,
     addresses_total: u32,
     error: SyncErrorMessage,
-    failure_kind: IntegrationChildFailureKind,
+    category: &'static str,
 ) -> IntegrationChildSummary {
     let mut summary = empty_sync_summary(run_id, addresses_total);
     summary.addresses_failed = AddressCount::from_u32(addresses_total);
+    summary.failure_counts.insert(category, 1);
     summary.failure_error = Some(error);
     IntegrationChildSummary {
         integration_id,
         summary,
         outcome: IntegrationChildOutcome::Failure,
-        failure_kind: Some(failure_kind),
+        failure_kind: Some(IntegrationChildFailureKind::FatalExecution),
     }
 }
 
@@ -248,24 +249,37 @@ fn log_child_worker_started(run: RunContext<'_>, workset: &IntegrationWorkset) {
 }
 
 fn log_child_worker_terminal(run: RunContext<'_>, child_summary: &IntegrationChildSummary) {
-    tracing::debug!(
-        user_id = %run.user_id,
-        run_id = %run.run_id,
-        integration = %child_summary.integration_id,
-        outcome = ?child_summary.outcome,
-        failure_kind = ?child_summary.failure_kind,
-        addresses_total = child_summary.summary.addresses_total.value(),
-        addresses_synced = child_summary.summary.addresses_synced.value(),
-        addresses_failed = child_summary.summary.addresses_failed.value(),
-        addresses_skipped = child_summary.summary.addresses_skipped.value(),
-        addresses_skipped_balance_fresh = child_summary.summary.skipped_by_reason.balance_fresh,
-        addresses_skipped_cooldown = child_summary.summary.skipped_by_reason.cooldown,
-        addresses_skipped_rate_limited = child_summary.summary.skipped_by_reason.rate_limited,
-        addresses_skipped_tip_unchanged = child_summary.summary.skipped_by_reason.tip_unchanged,
-        addresses_skipped_blocked = child_summary.summary.skipped_by_reason.blocked,
-        rate_limited_integrations = child_summary.summary.rate_limited.len(),
-        "sync_child_completed"
-    );
+    // BTreeMap iteration makes the tie break deterministic.
+    let predominant = child_summary
+        .summary
+        .failure_counts
+        .iter()
+        .min_by_key(|(category, count)| (std::cmp::Reverse(**count), **category));
+    macro_rules! report {
+        ($level:expr) => {
+            tracing::event!(
+                target: "wallet_sync", $level,
+                user_id = %run.user_id,
+                run_id = %run.run_id,
+                provider = child_summary.integration_id.as_db_value(),
+                outcome = ?child_summary.outcome,
+                failure_kind = child_summary.failure_kind.map(tracing::field::debug),
+                failure_category = predominant.map(|(category, _)| *category),
+                failure_count = predominant.map(|(_, count)| *count),
+                addresses_total = child_summary.summary.addresses_total.value(),
+                addresses_synced = child_summary.summary.addresses_synced.value(),
+                addresses_failed = child_summary.summary.addresses_failed.value(),
+                addresses_skipped = child_summary.summary.addresses_skipped.value(),
+                "sync_child_completed"
+            )
+        };
+    }
+    match child_summary.outcome {
+        IntegrationChildOutcome::Failure => report!(tracing::Level::WARN),
+        IntegrationChildOutcome::Blocked | IntegrationChildOutcome::Success => {
+            report!(tracing::Level::INFO)
+        }
+    }
 }
 
 fn child_failure_rank(kind: Option<IntegrationChildFailureKind>) -> u8 {
@@ -310,6 +324,10 @@ fn aggregate_child_summaries(
     let mut rate_limited = HashSet::<String>::new();
 
     for child in child_summaries {
+        for (category, count) in &child.summary.failure_counts {
+            let total = summary.failure_counts.entry(category).or_default();
+            *total = total.saturating_add(*count);
+        }
         summary.new_tx_count = summary
             .new_tx_count
             .saturating_add(child.summary.new_tx_count);
@@ -402,7 +420,7 @@ pub(super) fn run_parent_sync_cycle_with_runner(
                         "fatal {} sync worker failure: {error}",
                         integration_id
                     )),
-                    IntegrationChildFailureKind::FatalExecution,
+                    error.log_category(),
                 ),
                 Err(_) => synthetic_failed_child_summary(
                     request.run.run_id,
@@ -412,12 +430,9 @@ pub(super) fn run_parent_sync_cycle_with_runner(
                         "fatal {} sync worker failure: child thread panicked",
                         integration_id
                     )),
-                    IntegrationChildFailureKind::FatalExecution,
+                    "worker_panic",
                 ),
             };
-            if let Some(failure_kind) = child_summary.failure_kind {
-                tracing::warn!(target: "wallet_sync", run_id = %request.run.run_id, ?failure_kind, "sync worker failed");
-            }
             log_child_worker_terminal(request.run, &child_summary);
             child_summaries.push(child_summary);
         }
@@ -1343,6 +1358,85 @@ mod tests {
     }
 
     #[test]
+    fn provider_completion_is_visible_with_deployment_filters_and_omits_private_errors() {
+        let clock = FakeClock::new(test_utc_now());
+        let run = RunContext {
+            user_id: crate::models::UserId::new(),
+            run_id: TransactionSyncRunId::new(),
+            source: crate::tasks::TriggerSource::Schedule,
+            started_at: test_utc_now(),
+            clock: &clock,
+        };
+        let success = integration_child_summary_from_summary(
+            SyncIntegrationId::Mempool,
+            make_summary_for_test(run.run_id, 1, 1, 0, 0, &[], None),
+        );
+        let failure = synthetic_failed_child_summary(
+            run.run_id,
+            SyncIntegrationId::Etherscan,
+            4,
+            SyncErrorMessage::sanitize("SENSITIVE_WALLET_LABEL"),
+            "database",
+        );
+        let mut partial = super::super::cycle::CycleAccumulator::new(3);
+        for err in [
+            UserTransactionMonitorError::Parse("SENSITIVE_PAYLOAD".into()),
+            UserTransactionMonitorError::Http("SENSITIVE_URL".into()),
+            UserTransactionMonitorError::Parse("SENSITIVE_PAYLOAD".into()),
+        ] {
+            partial.add_failed(&err, false);
+        }
+        let partial = integration_child_summary_from_summary(
+            SyncIntegrationId::Mempool,
+            partial.into_summary(run.run_id),
+        );
+        for filter in [
+            "info",
+            "info,bitgarth_app::tasks::jobs::sync=off,wallet_sync=info",
+        ] {
+            let log = std::env::temp_dir().join(format!("wallet-sync-log-{}", run.run_id));
+            let subscriber = tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                .without_time()
+                .with_ansi(false)
+                .with_writer(std::fs::File::create_new(&log).unwrap())
+                .finish();
+            tracing::subscriber::with_default(subscriber, || {
+                log_child_worker_terminal(run, &success);
+                log_child_worker_terminal(run, &failure);
+                log_child_worker_terminal(run, &partial);
+            });
+            let output = std::fs::read_to_string(&log).unwrap();
+            std::fs::remove_file(log).unwrap();
+            assert_eq!(output.lines().count(), 3, "{output}");
+            assert!(
+                output.lines().any(|line| line.contains("INFO")
+                    && line.contains("provider=\"mempool\"")
+                    && line.contains("addresses_synced=1")),
+                "{output}"
+            );
+            assert!(
+                output.lines().any(|line| line.contains("WARN")
+                    && line.contains("provider=\"etherscan\"")
+                    && line.contains("addresses_failed=4")
+                    && line.contains("failure_category=\"database\"")
+                    && line.contains("failure_count=1")),
+                "{output}"
+            );
+            assert!(output.contains(&run.run_id.to_string()), "{output}");
+            assert!(
+                output.lines().any(|line| line.contains("WARN")
+                    && line.contains("provider=\"mempool\"")
+                    && line.contains("failure_category=\"invalid_data\"")
+                    && line.contains("failure_count=2")
+                    && line.contains("addresses_failed=3")),
+                "{output}"
+            );
+            assert!(!output.contains("SENSITIVE_"));
+        }
+    }
+
+    #[test]
     fn parent_error_reduction_is_order_independent() {
         let run_id = TransactionSyncRunId::new();
         let blocked = integration_child_summary_from_summary(
@@ -1354,7 +1448,7 @@ mod tests {
             SyncIntegrationId::Etherscan,
             1,
             SyncErrorMessage::sanitize("fatal etherscan failure"),
-            IntegrationChildFailureKind::FatalExecution,
+            "database",
         );
 
         let forward = vec![blocked.clone(), fatal.clone()];

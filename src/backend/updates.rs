@@ -10,9 +10,9 @@ use crate::models::SessionToken;
 #[cfg(feature = "server")]
 use axum_extra::extract::cookie::CookieJar;
 #[cfg(feature = "server")]
-use chrono::{Duration, Utc};
-#[cfg(feature = "server")]
 use dioxus::logger::tracing;
+#[cfg(feature = "server")]
+use jiff::{SignedDuration as Duration, Timestamp};
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct UpdateStatus {
@@ -74,7 +74,7 @@ fn status_from_state_for_channel(state: crate::db::AppUpdateState, channel: &str
         channel: channel.to_string(),
         release_url,
         update_check_enabled: state.update_check_enabled,
-        last_checked_at: state.last_checked_at.map(|dt| dt.to_rfc3339()),
+        last_checked_at: state.last_checked_at.map(crate::timestamps::rfc3339),
     }
 }
 
@@ -127,9 +127,9 @@ pub(crate) async fn refresh_update_status(force: bool) -> Result<UpdateStatus, U
     }
 
     if !force
-        && state
-            .last_checked_at
-            .is_some_and(|checked_at| Utc::now() - checked_at < Duration::hours(24))
+        && state.last_checked_at.is_some_and(|checked_at| {
+            Timestamp::now().duration_since(checked_at) < Duration::from_hours(24)
+        })
     {
         return Ok(status_from_state(state));
     }
@@ -148,7 +148,7 @@ pub(crate) async fn refresh_update_status(force: bool) -> Result<UpdateStatus, U
                         &latest,
                         release_url.as_deref(),
                         published_at.as_deref(),
-                        Utc::now(),
+                        Timestamp::now(),
                     )
                     .map_err(|err| internal_error("save_successful_update_check", err))?;
                 }
@@ -177,7 +177,7 @@ pub(crate) async fn refresh_update_status(force: bool) -> Result<UpdateStatus, U
 #[post("/_app/updates/checks-enabled", cookies: CookieJar)]
 pub(crate) async fn set_update_check_enabled(enabled: bool) -> Result<UpdateStatus, UpdatesError> {
     let _user_id = session_user_id(&cookies)?;
-    db_set_update_check_enabled(enabled, Utc::now())
+    db_set_update_check_enabled(enabled, Timestamp::now())
         .map_err(|err| internal_error("set_update_check_enabled", err))?;
     let state = load_update_state().map_err(|err| internal_error("load_update_state", err))?;
     Ok(status_from_state(state))

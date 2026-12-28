@@ -5,12 +5,12 @@ use super::keys::verify_premium_token;
 use super::types::FeatureEntitlements;
 use crate::db::DbError;
 use crate::models::UserId;
-use chrono::{DateTime, Utc};
 use dioxus::logger::tracing;
+use jiff::Timestamp;
 
 pub(crate) fn load_feature_entitlements(
     user_id: UserId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<FeatureEntitlements, DbError> {
     let Some(subject) = crate::db::payments::load_payment_subject(user_id)? else {
         return Ok(resolve_free_entitlements(now));

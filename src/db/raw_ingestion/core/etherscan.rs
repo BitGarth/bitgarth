@@ -3,7 +3,7 @@ use crate::db::user_db::{with_user_db, with_user_db_mut};
 use crate::models::UserId;
 use crate::transactions::TxHash;
 use crate::wallets::Network;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use std::str::FromStr;
 
@@ -40,7 +40,7 @@ pub(crate) struct AllCurrentRawEtherscanNormalTransactionHeadRow {
     pub(crate) raw_version_id: RawEtherscanNormalTransactionVersionId,
     pub(crate) tx_hash: TxHash,
     pub(crate) payload_bytes: ExactPayloadBytes,
-    pub(crate) created_at: DateTime<Utc>,
+    pub(crate) created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,7 +50,7 @@ pub(crate) struct AllCurrentRawEtherscanInternalTransactionHeadRow {
     pub(crate) tx_hash: TxHash,
     pub(crate) trace_id: EtherscanTraceId,
     pub(crate) payload_bytes: ExactPayloadBytes,
-    pub(crate) created_at: DateTime<Utc>,
+    pub(crate) created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,7 +61,7 @@ pub(crate) struct InsertRawEtherscanNormalTransactionVersionRequest {
     pub(crate) tx_hash: TxHash,
     pub(crate) payload_hash_sha256_hex: PayloadSha256Hex,
     pub(crate) payload_bytes: ExactPayloadBytes,
-    pub(crate) first_observed_at: DateTime<Utc>,
+    pub(crate) first_observed_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,7 +78,7 @@ pub(crate) struct RecordRawEtherscanNormalTransactionObservationRequest {
     pub(crate) raw_observation_set_id: RawObservationSetId,
     pub(crate) raw_etherscan_normal_transaction_version_id: RawEtherscanNormalTransactionVersionId,
     pub(crate) page_item_index: i64,
-    pub(crate) observed_at: DateTime<Utc>,
+    pub(crate) observed_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,7 +90,7 @@ pub(crate) struct InsertRawEtherscanInternalTransactionVersionRequest {
     pub(crate) trace_id: EtherscanTraceId,
     pub(crate) payload_hash_sha256_hex: PayloadSha256Hex,
     pub(crate) payload_bytes: ExactPayloadBytes,
-    pub(crate) first_observed_at: DateTime<Utc>,
+    pub(crate) first_observed_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,7 +108,7 @@ pub(crate) struct RecordRawEtherscanInternalTransactionObservationRequest {
     pub(crate) raw_etherscan_internal_transaction_version_id:
         RawEtherscanInternalTransactionVersionId,
     pub(crate) page_item_index: i64,
-    pub(crate) observed_at: DateTime<Utc>,
+    pub(crate) observed_at: Timestamp,
 }
 fn load_current_raw_etherscan_normal_tx_head(
     conn: &rusqlite::Connection,
@@ -325,9 +325,9 @@ pub(crate) fn insert_raw_etherscan_normal_transaction_version(
                     request.tx_hash.as_str(),
                     request.payload_hash_sha256_hex.as_str(),
                     request.payload_bytes.as_slice(),
-                    request.first_observed_at.to_rfc3339(),
+                    crate::timestamps::rfc3339(request.first_observed_at),
                     current_head.map(|head| head.raw_version_id.to_string()),
-                    request.first_observed_at.to_rfc3339(),
+                    crate::timestamps::rfc3339(request.first_observed_at),
                 ],
             )
             .map_err(|err| {
@@ -367,8 +367,8 @@ pub(crate) fn record_raw_etherscan_normal_observation(
                     .raw_etherscan_normal_transaction_version_id
                     .to_string(),
                 request.page_item_index,
-                request.observed_at.to_rfc3339(),
-                request.observed_at.to_rfc3339(),
+                crate::timestamps::rfc3339(request.observed_at),
+                crate::timestamps::rfc3339(request.observed_at),
             ],
         )
         .map_err(|err| {
@@ -634,9 +634,9 @@ pub(crate) fn insert_raw_etherscan_internal_transaction_version(
                     request.trace_id.as_str(),
                     request.payload_hash_sha256_hex.as_str(),
                     request.payload_bytes.as_slice(),
-                    request.first_observed_at.to_rfc3339(),
+                    crate::timestamps::rfc3339(request.first_observed_at),
                     current_head.map(|head| head.raw_version_id.to_string()),
-                    request.first_observed_at.to_rfc3339(),
+                    crate::timestamps::rfc3339(request.first_observed_at),
                 ],
             )
             .map_err(|err| {
@@ -676,8 +676,8 @@ pub(crate) fn record_raw_etherscan_internal_observation(
                     .raw_etherscan_internal_transaction_version_id
                     .to_string(),
                 request.page_item_index,
-                request.observed_at.to_rfc3339(),
-                request.observed_at.to_rfc3339(),
+                crate::timestamps::rfc3339(request.observed_at),
+                crate::timestamps::rfc3339(request.observed_at),
             ],
         )
         .map_err(|err| {

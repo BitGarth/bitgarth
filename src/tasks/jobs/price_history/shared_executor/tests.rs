@@ -6,7 +6,7 @@ pub(in crate::tasks::jobs::price_history) fn run_batch(
     conn: &Connection,
     request_lane: &Mutex<()>,
     shutting_down: impl Fn() -> bool,
-    clock: impl Fn() -> DateTime<Utc>,
+    clock: impl Fn() -> Timestamp,
     consent: impl Fn() -> Result<bool, crate::db::DbError>,
     fetch: impl FnMut(
         &SharedPricePair,
@@ -46,20 +46,34 @@ pub(in crate::tasks::jobs::price_history) fn open(path: &Path) -> Connection {
     conn
 }
 
-fn date(day: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(2026, 5, day).unwrap()
+fn date(day: i8) -> Date {
+    Date::new(2026, 5, day).unwrap()
 }
-fn clock(day: u32) -> DateTime<Utc> {
-    date(day).and_time(NaiveTime::MIN).and_utc() + Duration::hours(2)
+fn clock(day: i8) -> Timestamp {
+    date(day)
+        .at(0, 0, 0, 0)
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .unwrap()
+        .timestamp()
+        + Duration::from_hours(2)
 }
 pub(in crate::tasks::jobs::price_history) fn series(
     span: DateSpan,
 ) -> CoingeckoMarketChartRangeResponse {
     let values: Vec<_> = span
         .start
-        .iter_days()
+        .series(jiff::Span::new().days(1))
         .take_while(|d| *d <= span.end)
-        .map(|d| (d.and_time(NaiveTime::MIN).and_utc().timestamp_millis(), 10))
+        .map(|d| {
+            (
+                d.at(0, 0, 0, 0)
+                    .to_zoned(jiff::tz::TimeZone::UTC)
+                    .unwrap()
+                    .timestamp()
+                    .as_millisecond(),
+                10,
+            )
+        })
         .collect();
     serde_json::from_value(serde_json::json!({"prices":values})).unwrap()
 }
@@ -83,7 +97,7 @@ fn nested_history_limit_defers_the_unavailable_prefix_for_seven_days() {
     let conn = open(Path::new(":memory:"));
     let now = clock(30);
     // Start the history lane on an old window and stop after its first response.
-    let end = date(30) - Duration::days(730);
+    let end = date(30) - Duration::from_hours(24 * 730);
     conn.execute(
         "UPDATE shared_history_pairs SET recent_due=?1, history_end=?2",
         params![i64::MAX, end],
@@ -112,7 +126,7 @@ fn nested_history_limit_defers_the_unavailable_prefix_for_seven_days() {
     assert_eq!(summary.history_limit_responses, 1);
     let span = attempted.get().expect("history request");
     assert_eq!(span.end, end);
-    let deferral: (NaiveDate, NaiveDate, i64, Option<NaiveDate>) = conn
+    let deferral: (Date, Date, i64, Option<Date>) = conn
         .query_row(
             "SELECT from_date, to_date, retry_at, probe_end FROM shared_history_deferrals",
             [],
@@ -122,9 +136,9 @@ fn nested_history_limit_defers_the_unavailable_prefix_for_seven_days() {
     assert_eq!(
         deferral,
         (
-            NaiveDate::default(),
+            jiff::civil::date(1970, 1, 1),
             span.start,
-            (now + Duration::days(7)).timestamp(),
+            (now + Duration::from_hours(24 * 7)).as_second(),
             Some(span.end)
         )
     );
@@ -160,7 +174,7 @@ fn run_with_only_history_limit_refusals_is_not_a_provider_error() {
 fn explicit_public_window_stops_after_one_refusal_per_pair_and_keeps_its_suffix() {
     let conn = open(Path::new(":memory:"));
     let now = clock(30);
-    let first_available = now.date_naive() - Duration::days(364);
+    let first_available = crate::timestamps::utc_date(now) - Duration::from_hours(24 * 364);
     // Seed the recent seven days and the rest of each pair's 365-day cache.
     let calls = Cell::new(0);
     let seeded = run_batch(
@@ -228,9 +242,9 @@ fn explicit_public_window_stops_after_one_refusal_per_pair_and_keeps_its_suffix(
             "SELECT COUNT(*) FROM shared_history_deferrals
          WHERE from_date=?1 AND to_date=?2 AND retry_at=?3 AND probe_end IS NULL",
             params![
-                NaiveDate::default(),
-                first_available.pred_opt().unwrap(),
-                (now + Duration::days(7)).timestamp()
+                jiff::civil::date(1970, 1, 1),
+                first_available.yesterday().ok().unwrap(),
+                (now + Duration::from_hours(24 * 7)).as_second()
             ],
             |row| row.get(0),
         )
@@ -347,8 +361,8 @@ fn last_opt_out_and_consent_failure_suppress_new_requests() {
 #[test]
 fn public_backoff_survives_the_batch_and_partial_rows_remain_missing() {
     let conn = open(Path::new(":memory:"));
-    let now = clock(30) + Duration::milliseconds(836);
-    let first_dispatch = clock(30) + Duration::seconds(1801);
+    let now = clock(30) + Duration::from_millis(836);
+    let first_dispatch = clock(30) + Duration::from_secs(1801);
     let summary = run_batch(
         &conn,
         &Mutex::new(()),
@@ -356,34 +370,32 @@ fn public_backoff_survives_the_batch_and_partial_rows_remain_missing() {
         || now,
         || Ok(true),
         |_, _| {
-            Err(CoingeckoError::UnexpectedResponse {
-                status_code: 429,
-                headers: vec![("Retry-After".into(), "1800".into())],
-                body: String::new(),
-            })
+            let retry_at = first_dispatch.as_second();
+            store::set_public_retry_at(&conn, retry_at).unwrap();
+            Err(CoingeckoError::ProviderCooldown { retry_at })
         },
     )
     .unwrap();
     assert_eq!(summary.reason, "rate_limited");
-    assert_eq!(summary.retry_at, Some(first_dispatch.timestamp()));
+    assert_eq!(summary.retry_at, Some(first_dispatch.as_second()));
     assert_eq!(summary.requests_attempted, 1);
     assert_eq!(summary.requests_succeeded, 0);
     assert_eq!(summary.rows_written, 0);
     assert_eq!(
         store::public_retry_at(&conn).unwrap(),
-        first_dispatch.timestamp()
+        first_dispatch.as_second()
     );
     let summary = run_batch(
         &conn,
         &Mutex::new(()),
         || false,
-        || first_dispatch - Duration::nanoseconds(1),
+        || first_dispatch - Duration::from_nanos(1),
         || Ok(true),
         |_, _| panic!("backoff active"),
     )
     .unwrap();
     assert_eq!(summary.reason, "rate_limited");
-    assert_eq!(summary.retry_at, Some(first_dispatch.timestamp()));
+    assert_eq!(summary.retry_at, Some(first_dispatch.as_second()));
     assert_eq!(summary.requests_attempted, 0);
     let calls = Cell::new(0);
     run_batch(
@@ -439,6 +451,55 @@ fn shutdown_during_fetch_commits_only_the_in_flight_request() {
 }
 
 #[test]
+fn provider_failure_is_counted_even_if_pacing_ends_the_batch() {
+    let conn = open(Path::new(":memory:"));
+    let mut attempted = false;
+    let summary = run_batch(
+        &conn,
+        &Mutex::new(()),
+        || false,
+        || clock(30),
+        || Ok(true),
+        |_, _| {
+            if std::mem::replace(&mut attempted, true) {
+                Err(CoingeckoError::Paced {
+                    retry_at: clock(30).as_second() + 12,
+                })
+            } else {
+                Err(CoingeckoError::UnexpectedResponse {
+                    status_code: 502,
+                    retry_after: None,
+                })
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(summary.reason, "paced");
+    assert_eq!(summary.requests_attempted, 1);
+    assert_eq!(summary.provider_failures, 1);
+}
+
+#[test]
+fn locally_paced_batch_reschedules_without_counting_a_provider_attempt() {
+    let conn = open(Path::new(":memory:"));
+    let now = clock(30);
+    let retry_at = now.as_second() + 12;
+    let summary = run_batch(
+        &conn,
+        &Mutex::new(()),
+        || false,
+        || now,
+        || Ok(true),
+        |_, _| Err(CoingeckoError::Paced { retry_at }),
+    )
+    .unwrap();
+    assert_eq!(summary.reason, "paced");
+    assert_eq!(summary.retry_at, Some(retry_at));
+    assert_eq!(summary.requests_attempted, 0);
+    assert_eq!(store::public_retry_at(&conn).unwrap(), 0);
+}
+
+#[test]
 fn service_unavailable_retry_after_pauses_all_pairs() {
     let conn = open(Path::new(":memory:"));
     let now = clock(30);
@@ -451,24 +512,22 @@ fn service_unavailable_retry_after_pauses_all_pairs() {
         || Ok(true),
         |_, _| {
             calls += 1;
-            Err(CoingeckoError::UnexpectedResponse {
-                status_code: 503,
-                headers: vec![("Retry-After".into(), "3600".into())],
-                body: String::new(),
-            })
+            let retry_at = now.as_second() + 3600;
+            store::set_public_retry_at(&conn, retry_at).unwrap();
+            Err(CoingeckoError::ProviderCooldown { retry_at })
         },
     )
     .unwrap();
     assert_eq!(calls, 1);
     assert_eq!(
         store::public_retry_at(&conn).unwrap(),
-        now.timestamp() + 3600
+        now.as_second() + 3600
     );
     run_batch(
         &conn,
         &Mutex::new(()),
         || false,
-        || now + Duration::minutes(59),
+        || now + Duration::from_mins(59),
         || Ok(true),
         |_, _| panic!("provider still unavailable"),
     )
@@ -522,8 +581,7 @@ fn unknown_pair_remains_cooled_across_publication() {
         |_, _| {
             Err(CoingeckoError::UnexpectedResponse {
                 status_code: 404,
-                headers: Vec::new(),
-                body: String::new(),
+                retry_after: None,
             })
         },
     )
@@ -620,9 +678,11 @@ fn padded_provider_id_in_legacy_pro_row_counts_as_covered() {
 fn unpublished_todays_point_is_retried_within_the_hour() {
     let conn = open(Path::new(":memory:"));
     let today_ms = date(30)
-        .and_time(NaiveTime::MIN)
-        .and_utc()
-        .timestamp_millis();
+        .at(0, 0, 0, 0)
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .unwrap()
+        .timestamp()
+        .as_millisecond();
     let without_today = |pair: &SharedPricePair, span: DateSpan| {
         provider(pair, span).map(|mut response| {
             response.prices.retain(|(millis, _)| *millis < today_ms);
@@ -644,7 +704,7 @@ fn unpublished_todays_point_is_retried_within_the_hour() {
         &conn,
         &Mutex::new(()),
         || false,
-        || clock(30) + Duration::minutes(59),
+        || clock(30) + Duration::from_mins(59),
         || Ok(true),
         |_, _| panic!("today's point retried before the hour"),
     )
@@ -654,7 +714,7 @@ fn unpublished_todays_point_is_retried_within_the_hour() {
         &conn,
         &Mutex::new(()),
         || false,
-        || clock(30) + Duration::minutes(61),
+        || clock(30) + Duration::from_mins(61),
         || Ok(true),
         |pair, span| {
             assert_eq!(
@@ -682,7 +742,7 @@ fn unpublished_todays_point_is_retried_within_the_hour() {
 #[test]
 fn newer_shorter_retry_after_replaces_longer_backoff() {
     let conn = open(Path::new(":memory:"));
-    let now = clock(30).timestamp();
+    let now = clock(30).as_second();
     store::set_public_retry_at(&conn, now + 3600).unwrap();
     store::set_public_retry_at(&conn, now + 60).unwrap();
     assert_eq!(store::public_retry_at(&conn).unwrap(), now + 60);
@@ -710,7 +770,7 @@ fn partial_responses_count_only_rows_inserted_by_this_batch() {
                 params![pair.asset_id, pair.currency.code(), format!("{end}T00:00:00Z"), end, pair.provider_id],
             ).unwrap();
             Ok(series(DateSpan {
-                start: end.pred_opt().unwrap(),
+                start: end.yesterday().ok().unwrap(),
                 end,
             }))
         },
@@ -744,6 +804,7 @@ fn later_scheduler_failure_retains_committed_counts_and_hides_error_text() {
             reason: "worker_error",
             requests_attempted: 1,
             requests_succeeded: 1,
+            provider_failures: 0,
             history_limit_responses: 0,
             rows_written: 7,
             retry_at: None,

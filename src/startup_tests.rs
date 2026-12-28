@@ -7,7 +7,7 @@ fn startup_failure_stays_below_clippy_result_error_threshold() {
     assert!(std::mem::size_of::<StartupFailure>() < 128);
 }
 
-fn timestamp() -> chrono::DateTime<chrono::Utc> {
+fn timestamp() -> jiff::Timestamp {
     "2026-09-21T12:34:56Z".parse().expect("fixed UTC timestamp")
 }
 

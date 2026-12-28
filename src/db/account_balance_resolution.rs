@@ -1,15 +1,15 @@
 use crate::amounts::UnsignedAmount;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AccountBalanceDisplayState {
     KnownLedger {
         amount: UnsignedAmount,
-        as_of: Option<DateTime<Utc>>,
+        as_of: Option<Timestamp>,
     },
     KnownApiConfirmed {
         amount: UnsignedAmount,
-        as_of: DateTime<Utc>,
+        as_of: Timestamp,
     },
     CanonicalZero,
     Unknown,
@@ -25,18 +25,18 @@ pub(crate) enum AccountBalanceBoundaryKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CurrentAccountBalanceInputs {
     pub(crate) ledger_amount: Option<UnsignedAmount>,
-    pub(crate) ledger_as_of: Option<DateTime<Utc>>,
+    pub(crate) ledger_as_of: Option<Timestamp>,
     pub(crate) api_confirmed_amount: Option<UnsignedAmount>,
-    pub(crate) api_confirmed_as_of: Option<DateTime<Utc>>,
+    pub(crate) api_confirmed_as_of: Option<Timestamp>,
     pub(crate) free_balance_unavailable: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BoundaryAccountBalanceInputs {
     pub(crate) boundary_kind: AccountBalanceBoundaryKind,
-    pub(crate) requested_boundary_date: Option<DateTime<Utc>>,
-    pub(crate) first_transaction_date: Option<DateTime<Utc>>,
-    pub(crate) last_successful_sync_date: Option<DateTime<Utc>>,
+    pub(crate) requested_boundary_date: Option<Timestamp>,
+    pub(crate) first_transaction_date: Option<Timestamp>,
+    pub(crate) last_successful_sync_date: Option<Timestamp>,
     pub(crate) ledger_amount: Option<UnsignedAmount>,
     pub(crate) api_confirmed_amount: Option<UnsignedAmount>,
     pub(crate) free_balance_unavailable: bool,
@@ -120,16 +120,13 @@ fn boundary_can_use_api_confirmed_balance(inputs: &BoundaryAccountBalanceInputs)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     fn amount(value: u128) -> UnsignedAmount {
         UnsignedAmount::from_u128(value)
     }
 
-    fn at(seconds: i64) -> DateTime<Utc> {
-        Utc.timestamp_opt(seconds, 0)
-            .single()
-            .expect("test timestamp should be valid")
+    fn at(seconds: i64) -> Timestamp {
+        Timestamp::from_second(seconds).expect("test timestamp should be valid")
     }
 
     #[test]

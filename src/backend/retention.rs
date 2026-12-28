@@ -19,9 +19,9 @@ fn build_status(is_hosted: bool, active_paid: bool) -> HostedRetentionStatus {
 #[cfg(feature = "server")]
 use axum_extra::extract::cookie::CookieJar;
 #[cfg(feature = "server")]
-use chrono::Utc;
-#[cfg(feature = "server")]
 use dioxus::logger::tracing;
+#[cfg(feature = "server")]
+use jiff::Timestamp;
 
 pub(crate) type RetentionError = super::ApiErrorEnvelope;
 
@@ -45,7 +45,7 @@ pub(crate) async fn hosted_retention_status() -> Result<HostedRetentionStatus, R
     // Anonymous (registration) callers have no session → active_paid is false.
     let active_paid = match current_user_id(&cookies) {
         Some(user_id) if is_hosted => {
-            crate::db::user_has_active_paid_entitlement(user_id, Utc::now()).unwrap_or(false)
+            crate::db::user_has_active_paid_entitlement(user_id, Timestamp::now()).unwrap_or(false)
         }
         _ => false,
     };

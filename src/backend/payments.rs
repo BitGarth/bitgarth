@@ -33,17 +33,17 @@ use crate::payments::views::{
 #[cfg(feature = "server")]
 use axum_extra::extract::cookie::CookieJar;
 #[cfg(feature = "server")]
-use chrono::{DateTime, Duration, Utc};
-#[cfg(feature = "server")]
 use dioxus::logger::tracing;
 use dioxus::prelude::*;
+#[cfg(feature = "server")]
+use jiff::{SignedDuration as Duration, Timestamp};
 #[cfg(feature = "server")]
 use std::str::FromStr;
 
 pub(crate) type PaymentError = ApiErrorEnvelope;
 
 #[cfg(feature = "server")]
-const ENTITLEMENT_REFRESH_STALE_AFTER: Duration = Duration::hours(24);
+const ENTITLEMENT_REFRESH_STALE_AFTER: Duration = Duration::from_hours(24);
 
 #[cfg(feature = "server")]
 fn should_enqueue_upgrade_backfill(
@@ -115,8 +115,8 @@ async fn store_premium_token_and_maybe_enqueue_backfill(
     user_id: crate::models::UserId,
     order_id: Option<PaymentOrderId>,
     verified: &VerifiedEntitlementToken,
-    paid_at: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
+    paid_at: Option<Timestamp>,
+    now: Timestamp,
 ) -> Result<(), PaymentError> {
     let activated = crate::db::payments::store_verified_premium_token_with_activation_transition(
         user_id, order_id, verified, paid_at, now,
@@ -204,7 +204,7 @@ fn record_verified_entitlement_snapshot(
     user_id: crate::models::UserId,
     source: AppEntitlementSnapshotSource,
     verified: &VerifiedEntitlementToken,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) {
     if let Err(err) = crate::db::entitlement_snapshots::record_verified_app_entitlement_snapshot(
         user_id, source, verified, now,
@@ -254,7 +254,7 @@ fn payment_state_for_entitlements(
         order_id: None,
         paid_through: entitlements
             .subscription_valid_until
-            .map(|value| value.to_rfc3339()),
+            .map(crate::timestamps::rfc3339),
         display_amount: None,
         currency: None,
         message,
@@ -328,12 +328,12 @@ fn has_stale_wiped_token_state(subject: &crate::db::payments::PaymentSubjectReco
 #[cfg(feature = "server")]
 fn recently_failed_recovery(
     subject: &crate::db::payments::PaymentSubjectRecord,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> bool {
     subject.last_refresh_status.as_deref() == Some("recovery_failed")
         && subject
             .last_refresh_at
-            .is_some_and(|last| now - last < ENTITLEMENT_REFRESH_STALE_AFTER)
+            .is_some_and(|last| now.duration_since(last) < ENTITLEMENT_REFRESH_STALE_AFTER)
 }
 
 #[cfg(feature = "server")]
@@ -351,7 +351,7 @@ fn support_reference_for_entitlement_holder(
 #[cfg(feature = "server")]
 fn recovery_failed_payment_state(
     subject: &crate::db::payments::PaymentSubjectRecord,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> PaymentStateView {
     let mut state = default_payment_state(
         PaymentStateStatus::RecoveryFailed,
@@ -378,7 +378,7 @@ enum RecoveryOutcome {
 async fn attempt_wiped_token_recovery(
     user_id: crate::models::UserId,
     subject: &crate::db::payments::PaymentSubjectRecord,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<PaymentStateView, PaymentError> {
     let Some(management_secret) = subject.management_secret.as_ref() else {
         return Ok(default_payment_state(
@@ -425,7 +425,7 @@ async fn recover_wiped_token_if_needed(
     user_id: crate::models::UserId,
     subject: &crate::db::payments::PaymentSubjectRecord,
     management_secret: &crate::payments::types::PaymentSecret,
-    now: DateTime<Utc>,
+    now: Timestamp,
     snapshot_source: AppEntitlementSnapshotSource,
 ) -> Result<RecoveryOutcome, PaymentError> {
     if !has_stale_wiped_token_state(subject) {
@@ -454,7 +454,7 @@ async fn recover_wiped_token_if_needed(
 fn should_refresh_entitlements(
     subject: &crate::db::payments::PaymentSubjectRecord,
     active_history: Option<&crate::db::payments::PaymentTokenHistoryRecord>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> bool {
     if subject.management_secret.is_none() || subject.active_token_history_id.is_none() {
         return false;
@@ -470,7 +470,9 @@ fn should_refresh_entitlements(
 
     subject
         .last_capability_refresh_at
-        .is_some_and(|last_refresh_at| now - last_refresh_at >= ENTITLEMENT_REFRESH_STALE_AFTER)
+        .is_some_and(|last_refresh_at| {
+            now.duration_since(last_refresh_at) >= ENTITLEMENT_REFRESH_STALE_AFTER
+        })
 }
 
 #[cfg(feature = "server")]
@@ -559,7 +561,7 @@ fn should_refresh_entitlements_with_catalog(
     subject: &crate::db::payments::PaymentSubjectRecord,
     active_history: Option<&crate::db::payments::PaymentTokenHistoryRecord>,
     product_options: Option<&CentralProductOptions>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> bool {
     if should_refresh_entitlements(subject, active_history, now) {
         return true;
@@ -578,7 +580,7 @@ async fn refresh_entitlement_state_from_central(
     user_id: crate::models::UserId,
     subject: &crate::db::payments::PaymentSubjectRecord,
     active_history: Option<&crate::db::payments::PaymentTokenHistoryRecord>,
-    now: DateTime<Utc>,
+    now: Timestamp,
     snapshot_source: AppEntitlementSnapshotSource,
 ) -> Result<PaymentStateView, PaymentError> {
     let management_secret = subject
@@ -686,7 +688,7 @@ async fn handle_token_superseded(
     user_id: crate::models::UserId,
     subject: &crate::db::payments::PaymentSubjectRecord,
     active_history: Option<&crate::db::payments::PaymentTokenHistoryRecord>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<PaymentStateView, PaymentError> {
     tracing::debug!("payments: Central reported token_superseded; checking local token");
     let Some(history) = active_history else {
@@ -773,7 +775,7 @@ async fn handle_token_superseded(
 #[cfg(feature = "server")]
 async fn refresh_stale_entitlement_state(
     user_id: crate::models::UserId,
-    now: DateTime<Utc>,
+    now: Timestamp,
     snapshot_source: AppEntitlementSnapshotSource,
     product_options: Option<&CentralProductOptions>,
 ) -> Result<Option<PaymentStateView>, PaymentError> {
@@ -819,7 +821,7 @@ async fn refresh_stale_entitlement_state(
 
 #[cfg(feature = "server")]
 async fn refresh_entitlements_after_login(user_id: crate::models::UserId) {
-    let now = Utc::now();
+    let now = Timestamp::now();
     let client = match crate::payments::client::BitGarthCentralClient::new(user_id) {
         Ok(client) => Some(client),
         Err(err) => {
@@ -978,7 +980,7 @@ fn payment_summary(payments: &[CentralOrderPayment]) -> Option<PaymentSummaryVie
             .as_ref()
             .and_then(|asset| asset.asset_code.clone()),
         blockchain_hash: latest.blockchain_hash.clone(),
-        confirmed_at: latest.confirmed_at.map(|ts| ts.to_rfc3339()),
+        confirmed_at: latest.confirmed_at.map(crate::timestamps::rfc3339),
     })
 }
 
@@ -1000,7 +1002,7 @@ fn non_paid_central_order_state(
     entitlement_holder_id: crate::payments::types::EntitlementHolderId,
     order: &crate::db::payments::PaymentOrderRecord,
     outcome: &CentralOrderStatusOutcome,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<PaymentStateView, PaymentError> {
     let payment_summary = payment_summary(&outcome.payments);
     let free_entitlements = crate::payments::free_tier::resolve_free_entitlements(now);
@@ -1088,7 +1090,7 @@ async fn refresh_order_state_from_central(
     user_id: crate::models::UserId,
     entitlement_holder_id: crate::payments::types::EntitlementHolderId,
     order: &crate::db::payments::PaymentOrderRecord,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<PaymentStateView, PaymentError> {
     let client = crate::payments::client::BitGarthCentralClient::new(user_id)
         .map_err(|err| internal_error("central_client", err))?;
@@ -1113,7 +1115,7 @@ async fn apply_central_order_outcome(
     user_id: crate::models::UserId,
     entitlement_holder_id: crate::payments::types::EntitlementHolderId,
     order: &crate::db::payments::PaymentOrderRecord,
-    now: DateTime<Utc>,
+    now: Timestamp,
     outcome: CentralOrderStatusOutcome,
 ) -> Result<PaymentStateView, PaymentError> {
     match outcome.status {
@@ -1217,7 +1219,7 @@ impl LocalPaymentStateOutcome {
 #[cfg(feature = "server")]
 fn resolve_local_payment_state(
     user_id: crate::models::UserId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<LocalPaymentStateOutcome, PaymentError> {
     let subject = crate::db::payments::load_payment_subject(user_id)
         .map_err(|err| internal_error("load_payment_subject", err))?;
@@ -1318,7 +1320,7 @@ fn resolve_local_payment_state(
 #[cfg(feature = "server")]
 async fn build_payment_state(
     user_id: crate::models::UserId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<PaymentStateView, PaymentError> {
     match resolve_local_payment_state(user_id, now)? {
         LocalPaymentStateOutcome::Resolved(state) => Ok(*state),
@@ -1365,7 +1367,7 @@ async fn build_payment_state(
 #[cfg(feature = "server")]
 fn build_payment_state_local(
     user_id: crate::models::UserId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<PaymentStateView, PaymentError> {
     match resolve_local_payment_state(user_id, now)? {
         LocalPaymentStateOutcome::Resolved(state) => Ok(*state),
@@ -1391,7 +1393,7 @@ fn paid_order_cancel_state(
     user_id: crate::models::UserId,
     subject: &crate::db::payments::PaymentSubjectRecord,
     order: &crate::db::payments::PaymentOrderRecord,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<PaymentStateView, PaymentError> {
     let active_history = crate::db::payments::load_active_token_history(user_id)
         .map_err(|err| internal_error("load_active_token_history", err))?;
@@ -1440,7 +1442,7 @@ fn paid_order_cancel_state(
 
 #[cfg(feature = "server")]
 fn record_product_catalog(product_options: &CentralProductOptions) -> PlanDescriptions {
-    let fetched_at = Utc::now();
+    let fetched_at = Timestamp::now();
     crate::payments::free_tier::record_free_tier_from_product_options(product_options, fetched_at);
     let pricing_summary = product_options
         .pricing_summary
@@ -1566,8 +1568,8 @@ fn payment_order_history_view(
         display_amount: order.amount.atlos_decimal_amount(),
         currency: order.amount.currency,
         status: payment_order_status_view(order.status),
-        created_at: order.order_id.created_at().map(|value| value.to_rfc3339()),
-        paid_at: order.paid_at.map(|value| value.to_rfc3339()),
+        created_at: order.order_id.created_at().map(crate::timestamps::rfc3339),
+        paid_at: order.paid_at.map(crate::timestamps::rfc3339),
     }
 }
 
@@ -1647,7 +1649,7 @@ async fn load_payment_page_options(
 #[cfg(feature = "server")]
 async fn build_refreshed_payment_state(
     user_id: crate::models::UserId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<PaymentStateView, PaymentError> {
     let client = crate::payments::client::BitGarthCentralClient::new(user_id)
         .map_err(|err| internal_error("central_client", err))?;
@@ -1685,14 +1687,14 @@ async fn build_refreshed_payment_state(
 pub(crate) async fn get_payment_state() -> Result<PaymentStateView, PaymentError> {
     let initialized_session = require_payment_session(&cookies)?;
     let user_id = initialized_session.session.user_id;
-    build_payment_state(user_id, Utc::now()).await
+    build_payment_state(user_id, Timestamp::now()).await
 }
 
 #[get("/_app/user/payments/state-refresh", cookies: CookieJar)]
 pub(crate) async fn refresh_payment_state() -> Result<PaymentStateView, PaymentError> {
     let initialized_session = require_payment_session(&cookies)?;
     let user_id = initialized_session.session.user_id;
-    build_refreshed_payment_state(user_id, Utc::now()).await
+    build_refreshed_payment_state(user_id, Timestamp::now()).await
 }
 
 #[cfg(feature = "server")]
@@ -1720,7 +1722,7 @@ async fn build_payment_catalog_view(
 pub(crate) async fn get_payment_state_local() -> Result<PaymentStateView, PaymentError> {
     let initialized_session = require_payment_session(&cookies)?;
     let user_id = initialized_session.session.user_id;
-    build_payment_state_local(user_id, Utc::now())
+    build_payment_state_local(user_id, Timestamp::now())
 }
 
 #[get("/_app/user/payments/catalog", cookies: CookieJar)]
@@ -1736,7 +1738,7 @@ pub(crate) async fn start_premium_order(
 ) -> Result<PremiumOrderLaunchView, PaymentError> {
     let initialized_session = require_payment_session(&cookies)?;
     let user_id = initialized_session.session.user_id;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let product_option_id = ProductOptionId::from_str(&product_option_id)
         .map_err(|err| bad_request(format!("Invalid product option id: {err}")))?;
     match build_payment_state(user_id, now).await? {
@@ -1871,7 +1873,7 @@ pub(crate) async fn start_premium_top_up(
 ) -> Result<PremiumTopUpLaunchView, PaymentError> {
     let initialized_session = require_payment_session(&cookies)?;
     let user_id = initialized_session.session.user_id;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let order_id = PaymentOrderId::from_str(&central_order_id)
         .map_err(|err| bad_request(format!("Invalid payment order id: {err}")))?;
     let subject = crate::db::payments::load_or_create_payment_subject(user_id, now)
@@ -1932,7 +1934,7 @@ pub(crate) async fn cancel_premium_order(
 ) -> Result<PaymentStateView, PaymentError> {
     let initialized_session = require_payment_session(&cookies)?;
     let user_id = initialized_session.session.user_id;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let order_id = PaymentOrderId::from_str(&order_id)
         .map_err(|err| bad_request(format!("Invalid payment order id: {err}")))?;
     let order = crate::db::payments::load_payment_order(user_id, order_id)
@@ -1987,7 +1989,7 @@ pub(crate) async fn cancel_premium_order(
 pub(crate) async fn poll_premium_order(order_id: String) -> Result<PaymentStateView, PaymentError> {
     let initialized_session = require_payment_session(&cookies)?;
     let user_id = initialized_session.session.user_id;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let order_id = PaymentOrderId::from_str(&order_id)
         .map_err(|err| bad_request(format!("Invalid payment order id: {err}")))?;
     let subject = crate::db::payments::load_or_create_payment_subject(user_id, now)
@@ -2004,7 +2006,7 @@ fn order_status_state(
     entitlement_holder_id: crate::payments::types::EntitlementHolderId,
     order_id: PaymentOrderId,
     status: PaymentOrderStatus,
-    now: DateTime<Utc>,
+    now: Timestamp,
     outcome: Option<&CentralOrderStatusOutcome>,
 ) -> Result<PaymentStateView, PaymentError> {
     crate::db::payments::mark_payment_order_status(user_id, order_id, status, None, now)
@@ -2030,7 +2032,7 @@ fn order_status_state(
 pub(crate) async fn reconcile_payment_history() -> Result<PaymentStateView, PaymentError> {
     let initialized_session = require_payment_session(&cookies)?;
     let user_id = initialized_session.session.user_id;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let subject = crate::db::payments::load_payment_subject(user_id)
         .map_err(|err| internal_error("load_payment_subject", err))?
         .ok_or_else(|| not_found("Payment subject not found"))?;
@@ -2131,7 +2133,7 @@ async fn reconcile_payment_history_from_central(
     user_id: crate::models::UserId,
     entitlement_holder_id: crate::payments::types::EntitlementHolderId,
     management_secret: &crate::payments::types::PaymentSecret,
-    now: DateTime<Utc>,
+    now: Timestamp,
     snapshot_source: AppEntitlementSnapshotSource,
 ) -> Result<Option<VerifiedEntitlementToken>, PaymentError> {
     let client = crate::payments::client::BitGarthCentralClient::new(user_id)
@@ -2188,7 +2190,7 @@ async fn reconcile_payment_history_from_central(
 pub(crate) async fn refresh_premium_status() -> Result<PaymentStateView, PaymentError> {
     let initialized_session = require_payment_session(&cookies)?;
     let user_id = initialized_session.session.user_id;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let subject = crate::db::payments::load_payment_subject(user_id)
         .map_err(|err| internal_error("load_payment_subject", err))?
         .ok_or_else(|| not_found("Payment subject not found"))?;
@@ -2256,10 +2258,10 @@ mod tests {
         assert!(!should_enqueue_upgrade_backfill(true, false));
     }
 
-    fn dt(value: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(value)
+    fn dt(value: &str) -> Timestamp {
+        value
+            .parse::<Timestamp>()
             .expect("test timestamp should parse")
-            .with_timezone(&Utc)
     }
 
     fn subject() -> PaymentSubjectRecord {

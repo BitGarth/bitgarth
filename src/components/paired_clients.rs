@@ -2,17 +2,20 @@ use crate::backend::{
     LimitPairedClientRequest, PairedClientView, RevokePairedClientRequest, limit_paired_client,
     list_paired_clients, revoke_paired_client,
 };
+use crate::models::{DateTimeFormat, UserTimezone};
+use crate::settings::SettingsState;
+use crate::timezone::format_timestamp_text;
 use dioxus::prelude::*;
 
-fn optional_time(value: Option<&str>, empty: &str) -> String {
-    value.map(str::to_owned).unwrap_or_else(|| empty.to_owned())
-}
-
-fn client_state(client: &PairedClientView) -> String {
+fn client_state(
+    client: &PairedClientView,
+    timezone: UserTimezone,
+    format: DateTimeFormat,
+) -> String {
     client
         .revoked_at
         .as_deref()
-        .map(|at| format!("Revoked {at}"))
+        .map(|at| format!("Revoked {}", format_timestamp_text(at, timezone, format)))
         .unwrap_or_else(|| "Active".to_owned())
 }
 
@@ -29,6 +32,10 @@ fn can_make_read_only(client: &PairedClientView) -> bool {
 
 #[component]
 pub(crate) fn PairedClients() -> Element {
+    let settings = use_context::<SettingsState>();
+    let timezone = (settings.timezone)();
+    let format = (settings.date_time_format)();
+    let display = |at: &str| format_timestamp_text(at, timezone, format);
     let mut confirming = use_signal(|| None::<(PairedClientView, PendingAction)>);
     let mut revoking = use_signal(|| None::<String>);
     let mut action_error = use_signal(|| None::<String>);
@@ -93,14 +100,14 @@ pub(crate) fn PairedClients() -> Element {
                                         let limit_label = format!("Make paired client {name} read-only");
                                         let show_limit = can_make_read_only(&client);
                                         let limit_client = client.clone();
-                                        let expiry = optional_time(client.expires_at.as_deref(), "Never");
-                                        let last_used = optional_time(client.last_used_at.as_deref(), "Never used");
-                                        let state = client_state(&client);
+                                        let expiry = client.expires_at.as_deref().map(display).unwrap_or_else(|| "Never".to_owned());
+                                        let last_used = client.last_used_at.as_deref().map(display).unwrap_or_else(|| "Never used".to_owned());
+                                        let state = client_state(&client, timezone, format);
                                         rsx! {
                                             tr { key: "{capability_id}",
                                                 td { "{client.name}" }
                                                 td { code { "{client.permission}" } }
-                                                td { "{client.created_at}" }
+                                                td { {display(&client.created_at)} }
                                                 td { "{expiry}" }
                                                 td { "{last_used}" }
                                                 td { "{state}" }
@@ -234,7 +241,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn paired_client_labels_preserve_never_and_revoked_state() {
+    fn paired_client_labels_use_local_revocation_time() {
         let client = PairedClientView {
             capability_id: "id".to_owned(),
             name: "business".to_owned(),
@@ -244,21 +251,19 @@ mod tests {
             last_used_at: None,
             revoked_at: Some("2026-08-01T15:00:00Z".to_owned()),
         };
+        let timezone = "Asia/Tokyo".parse().unwrap();
+        let format = DateTimeFormat::DayMonthYear24;
         assert_eq!(
-            optional_time(client.expires_at.as_deref(), "Never"),
-            "Never"
+            client_state(&client, timezone, format),
+            "Revoked 02/08/2026 00:00 JST"
         );
-        assert_eq!(
-            optional_time(client.last_used_at.as_deref(), "Never used"),
-            "Never used"
-        );
-        assert_eq!(client_state(&client), "Revoked 2026-08-01T15:00:00Z");
         assert!(!can_make_read_only(&client));
         let full = PairedClientView {
             permission: "full".to_owned(),
             revoked_at: None,
             ..client.clone()
         };
+        assert_eq!(client_state(&full, timezone, format), "Active");
         assert!(can_make_read_only(&full));
         let read = PairedClientView {
             permission: "read".to_owned(),

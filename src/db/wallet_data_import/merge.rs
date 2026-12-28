@@ -32,7 +32,7 @@ use crate::wallets::{
     KeySource, Label, ManualAssetBalanceAssertionId, ManualAssetDisplayScale,
     ValidatedManualAssetAssertionNote, WalletAccountId, WalletId,
 };
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use std::collections::HashSet;
 use std::str::FromStr;
@@ -229,12 +229,13 @@ fn plan_created_manual_account(
 }
 
 pub(super) fn fallback_import_created_at(
-    import_started_at: DateTime<Utc>,
+    import_started_at: Timestamp,
     sequence: usize,
-) -> DateTime<Utc> {
+) -> Timestamp {
     let micros = i64::try_from(sequence).unwrap_or(i64::MAX);
     import_started_at
-        .checked_add_signed(chrono::Duration::microseconds(micros))
+        .checked_add(jiff::SignedDuration::from_micros(micros))
+        .ok()
         .unwrap_or(import_started_at)
 }
 
@@ -242,7 +243,7 @@ pub(super) fn insert_wallet_in_tx(
     tx: &rusqlite::Transaction<'_>,
     label: &Label,
     fingerprint: Option<&crate::wallets::ValidatedMasterFingerprint>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<WalletId, WalletDataImportDbError> {
     let wallet_id = WalletId::new();
     tx.execute(
@@ -256,8 +257,8 @@ pub(super) fn insert_wallet_in_tx(
             fingerprint.map(crate::wallets::ValidatedMasterFingerprint::as_str),
             IdentitySource::UserProvided.as_str(),
             Option::<String>::None,
-            now.to_rfc3339(),
-            now.to_rfc3339(),
+            crate::timestamps::rfc3339(now),
+            crate::timestamps::rfc3339(now),
         ],
     )
     .map_err(|err| {
@@ -275,8 +276,8 @@ pub(super) fn insert_native_account_in_tx(
     wallet_id: WalletId,
     account_label: &Label,
     account: &ParsedImportedNativeAccount,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    created_at: Timestamp,
+    updated_at: Timestamp,
 ) -> Result<WalletAccountId, WalletDataImportDbError> {
     let account_id = WalletAccountId::new();
 
@@ -292,8 +293,8 @@ pub(super) fn insert_native_account_in_tx(
             account.asset_id.as_str(),
             account.network.as_str(),
             account.account_kind.as_str(),
-            created_at.to_rfc3339(),
-            updated_at.to_rfc3339(),
+            crate::timestamps::rfc3339(created_at),
+            crate::timestamps::rfc3339(updated_at),
         ],
     )
     .map_err(|err| {
@@ -319,7 +320,7 @@ pub(super) fn insert_hd_key_in_tx(
     tx: &rusqlite::Transaction<'_>,
     account_id: WalletAccountId,
     hd_key: &ParsedImportedHdKey,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), WalletDataImportDbError> {
     tx.execute(
         "INSERT INTO digital_asset_account_hd_keys
@@ -337,8 +338,8 @@ pub(super) fn insert_hd_key_in_tx(
             hd_key.address_scheme.as_str(),
             KeySource::UserProvided.as_str(),
             Option::<String>::None,
-            now.to_rfc3339(),
-            now.to_rfc3339(),
+            crate::timestamps::rfc3339(now),
+            crate::timestamps::rfc3339(now),
         ],
     )
     .map_err(|err| {
@@ -355,7 +356,7 @@ pub(super) fn insert_address_in_tx(
     tx: &rusqlite::Transaction<'_>,
     account_id: WalletAccountId,
     address: &ParsedImportedAddress,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), WalletDataImportDbError> {
     let address_id = DigitalAssetAddressId::new();
 
@@ -374,8 +375,8 @@ pub(super) fn insert_address_in_tx(
             Option::<i64>::None,
             Option::<i64>::None,
             AddressSourceType::Imported.as_str(),
-            now.to_rfc3339(),
-            now.to_rfc3339(),
+            crate::timestamps::rfc3339(now),
+            crate::timestamps::rfc3339(now),
         ],
     )
     .map_err(|err| {
@@ -403,8 +404,8 @@ pub(super) fn insert_manual_asset_account_in_tx(
     wallet_id: WalletId,
     label: &Label,
     snapshot: &ParsedImportedManualAssetSnapshot,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    created_at: Timestamp,
+    updated_at: Timestamp,
 ) -> Result<WalletAccountId, WalletDataImportDbError> {
     let account_id = WalletAccountId::new();
     let admitted_at = next_manual_admission_timestamp_in_tx(tx, updated_at)
@@ -434,8 +435,8 @@ pub(super) fn insert_manual_asset_account_in_tx(
             &snapshot.precision_source,
             snapshot.coingecko_platform_id.as_deref(),
             snapshot.provider_platform_asset_ref.as_deref(),
-            created_at.to_rfc3339(),
-            updated_at.to_rfc3339(),
+            crate::timestamps::rfc3339(created_at),
+            crate::timestamps::rfc3339(updated_at),
             admitted_at,
         ],
     )
@@ -453,7 +454,7 @@ pub(super) fn insert_manual_asset_assertion_in_tx(
     account_id: WalletAccountId,
     assertion: &ParsedImportedBalanceAssertion,
     target_scale: ManualAssetDisplayScale,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), WalletDataImportDbError> {
     let parsed_balance = assertion
         .balance
@@ -474,13 +475,13 @@ pub(super) fn insert_manual_asset_assertion_in_tx(
         params![
             ManualAssetBalanceAssertionId::new().to_string(),
             account_id.to_string(),
-            assertion.asserted_on.format("%Y-%m-%d").to_string(),
+            assertion.asserted_on.strftime("%Y-%m-%d").to_string(),
             parts.hi,
             parts.lo,
             assertion.note.as_ref().map(ValidatedManualAssetAssertionNote::as_str),
             assertion.balance.trimmed(),
-            now.to_rfc3339(),
-            now.to_rfc3339(),
+            crate::timestamps::rfc3339(now),
+            crate::timestamps::rfc3339(now),
         ],
     )
     .map_err(|err| {
@@ -569,7 +570,7 @@ pub(super) fn merge_native_account_identifiers(
     state: &mut ImportState,
     target_account_id: WalletAccountId,
     account: &ParsedImportedNativeAccount,
-    now: DateTime<Utc>,
+    now: Timestamp,
     result: &mut WalletDataImportResult,
 ) -> Result<(), WalletDataImportDbError> {
     for hd_key in &account.hd_keys {

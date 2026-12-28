@@ -5,7 +5,7 @@
 
 use crate::models::UserId;
 use crate::payments::free_tier::free_observation_from_product_options;
-use chrono::Utc;
+use jiff::Timestamp;
 
 const DEFAULT_OUT: &str = "assets/entitlements/free_tier_defaults.json";
 
@@ -26,7 +26,7 @@ pub(crate) fn maybe_run_from_args() -> Result<bool, String> {
     let options = runtime
         .block_on(client.payment_product_options())
         .map_err(|err| format!("product options: {err}"))?;
-    let captured_at = Utc::now();
+    let captured_at = Timestamp::now();
     let observation = free_observation_from_product_options(&options, captured_at)
         .ok_or_else(|| "product options did not include a valid v4 free tier".to_string())?;
     let snapshot = serde_json::json!({

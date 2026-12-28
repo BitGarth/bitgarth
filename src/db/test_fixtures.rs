@@ -5,7 +5,7 @@ use crate::wallets::{
     AccountKind, AddressScheme, AddressSourceType, IdentitySource, Label, Network, SyncedAssetId,
     WALLET_LABEL_MAX_LENGTH, WalletId,
 };
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 
 use super::app_db::{enable_test_mode as enable_app_test_mode, with_app_db_mut};
@@ -17,7 +17,7 @@ use super::wallets::{AddEthAddressDbResult, add_ethereum_address};
 pub(crate) fn ensure_test_app_user(user_id: UserId) {
     enable_app_test_mode();
 
-    let now = Utc::now().to_rfc3339();
+    let now = crate::timestamps::rfc3339(Timestamp::now());
     let username = format!("test_user_{user_id}");
     let result: Result<(), DbError> = with_app_db_mut(|conn| {
         conn.execute(
@@ -61,7 +61,7 @@ pub(crate) fn create_eth_wallet_account_fixture(
     user_id: UserId,
     address: &EthAddress,
     wallet_label_value: &str,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> AddEthAddressDbResult {
     let label = wallet_label(wallet_label_value);
     add_ethereum_address(user_id, address, Network::Mainnet, None, Some(&label), now)
@@ -72,7 +72,7 @@ pub(crate) fn add_eth_account_to_existing_wallet_fixture(
     user_id: UserId,
     address: &EthAddress,
     wallet_id: WalletId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> AddEthAddressDbResult {
     add_ethereum_address(
         user_id,
@@ -88,13 +88,13 @@ pub(crate) fn add_eth_account_to_existing_wallet_fixture(
 pub(crate) fn persist_sync_address_fixture(
     user_id: UserId,
     sync_address: &SyncAddress,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     with_user_db_mut(user_id, |conn| {
         let tx = conn.transaction().map_err(|err| {
             DbError::new(format!("Failed to start sync address fixture tx: {err}"))
         })?;
-        let timestamp = now.to_rfc3339();
+        let timestamp = crate::timestamps::rfc3339(now);
         let account_id = ensure_test_account_for_sync_address_tx(&tx, sync_address, now)?;
         let address_exists = tx
             .query_row(
@@ -158,7 +158,7 @@ pub(crate) fn persist_sync_address_fixture(
 fn ensure_test_account_for_sync_address_tx(
     tx: &rusqlite::Transaction<'_>,
     sync_address: &SyncAddress,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<crate::wallets::DigitalAssetAccountId, DbError> {
     let account_id = sync_address
         .account_id
@@ -181,7 +181,7 @@ fn ensure_test_account_for_sync_address_tx(
         return Ok(account_id);
     }
 
-    let timestamp = now.to_rfc3339();
+    let timestamp = crate::timestamps::rfc3339(now);
     let wallet_id = WalletId::new();
     let wallet_label = format!("test-wallet-{wallet_id}");
     let account_label = format!("test-account-{account_id}");

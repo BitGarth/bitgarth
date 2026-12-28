@@ -5,7 +5,7 @@ use crate::db::error::DbError;
 use crate::db::user_db::with_user_db;
 use crate::models::UserId;
 use crate::wallets::{DigitalAssetAddressId, Network, SyncedAssetId};
-use chrono::Utc;
+use jiff::Timestamp;
 
 #[test]
 fn record_request_attempt_persists_transport_and_deserialize_outcomes() {
@@ -23,7 +23,7 @@ fn record_request_attempt_persists_transport_and_deserialize_outcomes() {
             asset_id: SyncedAssetId::Bitcoin,
             network: Network::Mainnet,
             trigger_kind: SyncRunTriggerKind::Manual,
-            started_at: Utc::now(),
+            started_at: Timestamp::now(),
             summary_json: None,
         },
     )
@@ -39,7 +39,7 @@ fn record_request_attempt_persists_transport_and_deserialize_outcomes() {
             scope_address_id: address_id,
             page_cursor: None,
             page_kind: MempoolPageKind::FirstPage,
-            attempted_at: Utc::now(),
+            attempted_at: Timestamp::now(),
             outcome: RequestAttemptOutcome::TransportError {
                 transport_error_message: TransportErrorMessage::parse(
                     "connection reset".to_string(),
@@ -62,7 +62,7 @@ fn record_request_attempt_persists_transport_and_deserialize_outcomes() {
             scope_address_id: address_id,
             page_cursor: Some(PageCursor::parse("txid").expect("page cursor")),
             page_kind: MempoolPageKind::PaginatedAfterConfirmed,
-            attempted_at: Utc::now(),
+            attempted_at: Timestamp::now(),
             outcome: RequestAttemptOutcome::DeserializeError(RequestAttemptHttpResponse {
                 http_status_code: HttpStatusCode::try_new(429).expect("http status code"),
                 response_headers_json: Some(
@@ -151,7 +151,7 @@ fn record_request_attempt_rejects_success_path_http_response() {
             asset_id: SyncedAssetId::Bitcoin,
             network: Network::Mainnet,
             trigger_kind: SyncRunTriggerKind::Manual,
-            started_at: Utc::now(),
+            started_at: Timestamp::now(),
             summary_json: None,
         },
     )
@@ -168,7 +168,7 @@ fn record_request_attempt_rejects_success_path_http_response() {
             scope_address_id: address_id,
             page_cursor: None,
             page_kind: MempoolPageKind::FirstPage,
-            attempted_at: Utc::now(),
+            attempted_at: Timestamp::now(),
             outcome: RequestAttemptOutcome::HttpResponse(RequestAttemptHttpResponse {
                 http_status_code: HttpStatusCode::try_new(200).expect("http status code"),
                 response_headers_json: None,
@@ -196,7 +196,7 @@ fn record_request_attempt_rejects_success_path_http_response() {
             scope_address_id: address_id,
             page_cursor: None,
             page_kind: MempoolPageKind::FirstPage,
-            attempted_at: Utc::now(),
+            attempted_at: Timestamp::now(),
             outcome: RequestAttemptOutcome::HttpResponse(RequestAttemptHttpResponse {
                 http_status_code: HttpStatusCode::try_new(201).expect("http status code"),
                 response_headers_json: None,
@@ -230,7 +230,7 @@ fn record_request_attempt_accepts_failure_outcomes() {
             asset_id: SyncedAssetId::Bitcoin,
             network: Network::Mainnet,
             trigger_kind: SyncRunTriggerKind::Manual,
-            started_at: Utc::now(),
+            started_at: Timestamp::now(),
             summary_json: None,
         },
     )
@@ -247,7 +247,7 @@ fn record_request_attempt_accepts_failure_outcomes() {
             scope_address_id: address_id,
             page_cursor: None,
             page_kind: MempoolPageKind::FirstPage,
-            attempted_at: Utc::now(),
+            attempted_at: Timestamp::now(),
             outcome: RequestAttemptOutcome::TransportError {
                 transport_error_message: TransportErrorMessage::parse(
                     "connection reset".to_string(),
@@ -269,7 +269,7 @@ fn record_request_attempt_accepts_failure_outcomes() {
             scope_address_id: address_id,
             page_cursor: None,
             page_kind: MempoolPageKind::FirstPage,
-            attempted_at: Utc::now(),
+            attempted_at: Timestamp::now(),
             outcome: RequestAttemptOutcome::DeserializeError(RequestAttemptHttpResponse {
                 http_status_code: HttpStatusCode::try_new(429).expect("http status code"),
                 response_headers_json: None,
@@ -290,7 +290,7 @@ fn record_request_attempt_accepts_failure_outcomes() {
             scope_address_id: address_id,
             page_cursor: None,
             page_kind: MempoolPageKind::FirstPage,
-            attempted_at: Utc::now(),
+            attempted_at: Timestamp::now(),
             outcome: RequestAttemptOutcome::HttpResponse(RequestAttemptHttpResponse {
                 http_status_code: HttpStatusCode::try_new(500).expect("http status code"),
                 response_headers_json: None,
@@ -310,7 +310,7 @@ fn record_request_attempt_accepts_failure_outcomes() {
             scope_address_id: address_id,
             page_cursor: None,
             page_kind: MempoolPageKind::FirstPage,
-            attempted_at: Utc::now(),
+            attempted_at: Timestamp::now(),
             outcome: RequestAttemptOutcome::HttpResponse(RequestAttemptHttpResponse {
                 http_status_code: HttpStatusCode::try_new(429).expect("http status code"),
                 response_headers_json: None,
@@ -339,7 +339,7 @@ fn record_etherscan_request_attempt_rejects_success_path_http_response() {
             asset_id: SyncedAssetId::Ethereum,
             network: Network::Mainnet,
             trigger_kind: SyncRunTriggerKind::Manual,
-            started_at: Utc::now(),
+            started_at: Timestamp::now(),
             summary_json: None,
         },
     )
@@ -358,7 +358,7 @@ fn record_etherscan_request_attempt_rejects_success_path_http_response() {
             scope_address_id: address_id,
             request_query_json: EtherscanQueryJson::parse("{\"module\":\"account\"}".to_string())
                 .expect("query json"),
-            attempted_at: Utc::now(),
+            attempted_at: Timestamp::now(),
             outcome: RequestAttemptOutcome::HttpResponse(RequestAttemptHttpResponse {
                 http_status_code: HttpStatusCode::try_new(200).expect("http status code"),
                 response_headers_json: None,
@@ -394,7 +394,7 @@ fn record_etherscan_request_attempt_accepts_failure_outcomes() {
             asset_id: SyncedAssetId::Ethereum,
             network: Network::Mainnet,
             trigger_kind: SyncRunTriggerKind::Manual,
-            started_at: Utc::now(),
+            started_at: Timestamp::now(),
             summary_json: None,
         },
     )
@@ -413,7 +413,7 @@ fn record_etherscan_request_attempt_accepts_failure_outcomes() {
             scope_address_id: address_id,
             request_query_json: EtherscanQueryJson::parse("{\"module\":\"account\"}".to_string())
                 .expect("query json"),
-            attempted_at: Utc::now(),
+            attempted_at: Timestamp::now(),
             outcome: RequestAttemptOutcome::TransportError {
                 transport_error_message: TransportErrorMessage::parse(
                     "connection timeout".to_string(),
@@ -437,7 +437,7 @@ fn record_etherscan_request_attempt_accepts_failure_outcomes() {
             scope_address_id: address_id,
             request_query_json: EtherscanQueryJson::parse("{\"module\":\"account\"}".to_string())
                 .expect("query json"),
-            attempted_at: Utc::now(),
+            attempted_at: Timestamp::now(),
             outcome: RequestAttemptOutcome::HttpResponse(RequestAttemptHttpResponse {
                 http_status_code: HttpStatusCode::try_new(503).expect("http status code"),
                 response_headers_json: None,

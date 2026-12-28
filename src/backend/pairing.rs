@@ -28,10 +28,10 @@ use axum::response::{IntoResponse, Response};
 #[cfg(feature = "server")]
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 #[cfg(feature = "server")]
-use chrono::Utc;
-#[cfg(feature = "server")]
 use dioxus::fullstack::FullstackContext;
 use dioxus::prelude::*;
+#[cfg(feature = "server")]
+use jiff::Timestamp;
 #[cfg(feature = "server")]
 use rand::{RngExt, rand_core::UnwrapErr, rngs::SysRng};
 use serde::{Deserialize, Serialize};
@@ -86,7 +86,7 @@ pub(crate) async fn start_pairing(
         rng.fill(&mut code);
         (id, code)
     });
-    let started = match store.start(Utc::now(), source, start, generated, |verifier| {
+    let started = match store.start(Timestamp::now(), source, start, generated, |verifier| {
         crate::db::find_capability_identity_by_verifier(verifier).map(|row| row.is_some())
     }) {
         Ok(started) => started,
@@ -166,7 +166,7 @@ pub(crate) async fn claim_pairing(
         Ok(capability_id) => capability_id,
         Err(_) => return api_error(ApiErrorEnvelope::not_found("Pairing not found")),
     };
-    let now = Utc::now();
+    let now = Timestamp::now();
     let verifier = ClientKeyVerifier::from_raw_key(&raw_key);
     let claimed = store.claim(now, capability_id, verifier, |claim| {
         activate_pairing_claim(&raw_key, claim, now)
@@ -252,7 +252,7 @@ enum DurableClaim {
 fn durable_claim(
     capability_id: CapabilityId,
     verifier: ClientKeyVerifier,
-    now: chrono::DateTime<Utc>,
+    now: jiff::Timestamp,
 ) -> Result<DurableClaim, ()> {
     let Some(record) = crate::db::load_client_capability(capability_id).map_err(|_| ())? else {
         return Ok(DurableClaim::Missing);
@@ -291,7 +291,7 @@ fn durable_claim(
 fn activate_pairing_claim(
     raw_key: &[u8; 32],
     claim: ApprovedPairingClaim<'_>,
-    now: chrono::DateTime<Utc>,
+    now: jiff::Timestamp,
 ) -> Result<ClaimedPairing, ()> {
     activate_pairing_claim_with_check(raw_key, claim, now, |_| Ok(()))
 }
@@ -307,7 +307,7 @@ enum ActivationPoint {
 fn activate_pairing_claim_with_check<F>(
     raw_key: &[u8; 32],
     claim: ApprovedPairingClaim<'_>,
-    now: chrono::DateTime<Utc>,
+    now: jiff::Timestamp,
     mut check: F,
 ) -> Result<ClaimedPairing, ()>
 where
@@ -606,20 +606,20 @@ fn validation_error(field: &str, message: &str) -> ApiErrorEnvelope {
 #[cfg(feature = "server")]
 fn parse_active_expiry(
     value: Option<&str>,
-    now: chrono::DateTime<Utc>,
-) -> Result<Option<chrono::DateTime<Utc>>, ApiErrorEnvelope> {
+    now: jiff::Timestamp,
+) -> Result<Option<jiff::Timestamp>, ApiErrorEnvelope> {
     let Some(value) = value else {
         return Ok(None);
     };
-    let parsed = chrono::DateTime::parse_from_rfc3339(value)
+    let expires_at = value
+        .parse::<Timestamp>()
         .map_err(|_| validation_error("expires_at", "Expiry must be a valid UTC timestamp"))?;
-    if parsed.offset().local_minus_utc() != 0 {
+    if !value.ends_with(['Z', 'z']) && !value.ends_with("+00:00") && !value.ends_with("-00:00") {
         return Err(validation_error(
             "expires_at",
             "Expiry must be a valid UTC timestamp",
         ));
     }
-    let expires_at = parsed.with_timezone(&Utc);
     if expires_at <= now {
         return Err(validation_error(
             "expires_at",
@@ -662,7 +662,7 @@ pub(crate) async fn review_pairing(
     code: String,
 ) -> Result<PairingReviewResponse, ApiErrorEnvelope> {
     let store = pairing_store()?;
-    if !store.is_live_approval_code(Utc::now(), &code) {
+    if !store.is_live_approval_code(Timestamp::now(), &code) {
         return Err(ApiErrorEnvelope::not_found("Pairing not found"));
     }
     if current_request_parts()?.0.get(header::COOKIE).is_none() {
@@ -675,7 +675,9 @@ pub(crate) async fn review_pairing(
         }
         Err(error) => return Err(error),
     };
-    let pending = store.review(Utc::now(), &code).map_err(transition_error)?;
+    let pending = store
+        .review(Timestamp::now(), &code)
+        .map_err(transition_error)?;
     let pairing = PairingReviewDetails {
         pairing_id: pending.pairing_id,
         code: pending.code,
@@ -705,7 +707,7 @@ pub(crate) async fn approve_pairing(
             "Permissions must repeat the single permission shown for review",
         ));
     };
-    let now = Utc::now();
+    let now = Timestamp::now();
     let active_expires_at = parse_active_expiry(request.expires_at.as_deref(), now)?;
     let capability_id = crate::client_capabilities::CapabilityId::from_str(&request.pairing_id)
         .map_err(|_| ApiErrorEnvelope::not_found("Pairing not found"))?;
@@ -746,7 +748,7 @@ pub(crate) async fn deny_pairing(
     validate_csrf()?;
     let _session = initialized_session()?;
     pairing_store()?
-        .deny(Utc::now(), capability_id, &request.code)
+        .deny(Timestamp::now(), capability_id, &request.code)
         .map_err(transition_error)?;
     Ok(PairingActionResponse {
         status: "denied".to_owned(),
@@ -801,7 +803,7 @@ pub(crate) async fn revoke_paired_client(
     let shutdown = crate::auth::lifecycle::begin_capability_shutdown_async(user_id, capability_id)
         .await
         .map_err(|_| ApiErrorEnvelope::internal())?;
-    match crate::db::revoke_client_capability(user_id, capability_id, Utc::now())
+    match crate::db::revoke_client_capability(user_id, capability_id, Timestamp::now())
         .map_err(|_| ApiErrorEnvelope::internal())?
     {
         crate::db::RevokeClientCapabilityResult::Revoked
@@ -882,7 +884,7 @@ fn api_error_with_retry_after(error: ApiErrorEnvelope, retry_after_seconds: u64)
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
-    use chrono::{Duration, TimeZone};
+    use jiff::SignedDuration as Duration;
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     #[test]
@@ -982,10 +984,7 @@ mod tests {
 
     #[test]
     fn active_expiry_accepts_never_and_any_future_utc_time() {
-        let now = Utc
-            .with_ymd_and_hms(2026, 7, 31, 15, 0, 0)
-            .single()
-            .unwrap();
+        let now = "2026-07-31T15:00:00Z".parse::<Timestamp>().unwrap();
         assert_eq!(parse_active_expiry(None, now).unwrap(), None);
         assert!(
             parse_active_expiry(Some("2126-07-31T15:00:00Z"), now)
@@ -995,7 +994,7 @@ mod tests {
         assert!(parse_active_expiry(Some("invalid"), now).is_err());
         assert!(parse_active_expiry(Some("2026-07-31T16:00:00+01:00"), now).is_err());
         assert!(
-            parse_active_expiry(Some(&format_expiry(now - Duration::seconds(1))), now).is_err()
+            parse_active_expiry(Some(&format_expiry(now - Duration::from_secs(1))), now).is_err()
         );
     }
 
@@ -1009,8 +1008,8 @@ mod tests {
             user_id: crate::models::UserId,
             byte: u8,
             wrapped: bool,
-            expires_at: Option<chrono::DateTime<Utc>>,
-            now: chrono::DateTime<Utc>,
+            expires_at: Option<jiff::Timestamp>,
+            now: jiff::Timestamp,
         ) -> (CapabilityId, ClientKeyVerifier) {
             crate::db::ensure_test_app_user(user_id);
             let raw_key = [byte; 32];
@@ -1024,7 +1023,7 @@ mod tests {
                 wrap_nonce: wrapped.then(|| vec![4_u8; 12]),
                 permission: ClientPermission::BalancesRead,
                 permission_cap: None,
-                created_at: now - Duration::minutes(2),
+                created_at: now - Duration::from_mins(2),
                 expires_at,
                 last_used_at: None,
                 revoked_at: None,
@@ -1034,7 +1033,7 @@ mod tests {
         }
 
         let _runtime = crate::db::acquire_test_runtime().expect("test runtime should initialize");
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         let revoked_user = crate::models::UserId::new();
         let (revoked_envelope, _) =
@@ -1056,7 +1055,7 @@ mod tests {
             expired_user,
             92,
             true,
-            Some(now - Duration::minutes(1)),
+            Some(now - Duration::from_mins(1)),
             now,
         );
         assert!(matches!(
@@ -1091,10 +1090,7 @@ mod tests {
         let user_id = crate::models::UserId::new();
         crate::db::setup_unencrypted_dev_test_user(user_id);
         let capability_id = CapabilityId::from_bytes([74_u8; 32]);
-        let now = Utc
-            .with_ymd_and_hms(2026, 7, 31, 15, 0, 0)
-            .single()
-            .unwrap();
+        let now = "2026-07-31T15:00:00Z".parse::<Timestamp>().unwrap();
 
         let claimed = activate_pairing_claim(
             &[74_u8; 32],
@@ -1128,10 +1124,7 @@ mod tests {
         crate::db::setup_unencrypted_dev_test_user(user_id);
         let capability_id = CapabilityId::from_bytes([75_u8; 32]);
         let raw_key = [75_u8; 32];
-        let now = Utc
-            .with_ymd_and_hms(2026, 7, 31, 15, 0, 0)
-            .single()
-            .unwrap();
+        let now = "2026-07-31T15:00:00Z".parse::<Timestamp>().unwrap();
         let claim = || ApprovedPairingClaim {
             capability_id,
             user_id,
@@ -1181,10 +1174,7 @@ mod tests {
             },
         )
         .expect("encrypted user database should initialize");
-        let now = Utc
-            .with_ymd_and_hms(2026, 7, 31, 15, 0, 0)
-            .single()
-            .unwrap();
+        let now = "2026-07-31T15:00:00Z".parse::<Timestamp>().unwrap();
 
         let failed_name_id = CapabilityId::from_bytes([71; 32]);
         let failed_name_key = [71; 32];

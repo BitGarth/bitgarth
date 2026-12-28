@@ -5,7 +5,7 @@ use crate::wallets::{
     ACCOUNT_LABEL_MAX_LENGTH, IdentitySource, Label, WalletAccountId, WalletId,
     generate_move_account_label,
 };
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use std::str::FromStr;
 
@@ -167,10 +167,10 @@ fn move_wallet_account_family_to_wallet_in_tx(
     tx: &rusqlite::Transaction<'_>,
     account_ids: &[WalletAccountId],
     target_wallet_id: WalletId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), MoveAccountDbError> {
     let target_wallet_id_raw = target_wallet_id.to_string();
-    let timestamp = now.to_rfc3339();
+    let timestamp = crate::timestamps::rfc3339(now);
     let mut existing_target_keys = query_wallet_account_label_keys_in_tx(tx, target_wallet_id)
         .map_err(MoveAccountDbError::from)?
         .into_iter()
@@ -238,7 +238,7 @@ pub(crate) fn move_account_to_wallet(
     user_id: crate::models::UserId,
     account_id: impl Into<WalletAccountId>,
     target_wallet_id: WalletId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), MoveAccountDbError> {
     let account_id = account_id.into();
     with_user_db_mut(user_id, |conn| {
@@ -273,7 +273,7 @@ pub(crate) fn create_wallet_and_move_account(
     user_id: crate::models::UserId,
     account_id: impl Into<WalletAccountId>,
     label: Label,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<WalletId, MoveAccountDbError> {
     let account_id = account_id.into();
     with_user_db_mut(user_id, |conn| {
@@ -287,7 +287,7 @@ pub(crate) fn create_wallet_and_move_account(
 
         let created_wallet_id = WalletId::new();
         let label_key = label.key();
-        let timestamp = now.to_rfc3339();
+        let timestamp = crate::timestamps::rfc3339(now);
         tx.execute(
             "INSERT INTO wallets \
              (id, label, label_key, master_fingerprint, identity_source, verified_at, created_at, updated_at) \
@@ -336,7 +336,7 @@ mod tests {
         KeyRole, KeySource, Label, Network, SyncedAssetId, ValidatedExtendedPubkey,
         WALLET_LABEL_MAX_LENGTH, WalletAccessorId, WalletId,
     };
-    use chrono::{DateTime, Utc};
+    use jiff::Timestamp;
     use rusqlite::params;
     use std::str::FromStr;
 
@@ -392,7 +392,7 @@ mod tests {
     fn find_account_wallet_and_updated_at(
         wallets: &[crate::wallets::WalletWithDetails],
         account_id: DigitalAssetAccountId,
-    ) -> Option<(WalletId, chrono::DateTime<chrono::Utc>)> {
+    ) -> Option<(WalletId, jiff::Timestamp)> {
         for wallet in wallets {
             for account in &wallet.accounts {
                 if account.id == account_id {
@@ -440,9 +440,9 @@ mod tests {
         account_id: DigitalAssetAccountId,
         wallet_id: WalletId,
         wallet_label: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) {
-        let timestamp = now.to_rfc3339();
+        let timestamp = crate::timestamps::rfc3339(now);
         with_user_db_mut(user_id, |conn| -> Result<(), DbError> {
             conn.execute(
                 "INSERT INTO wallets \
@@ -481,7 +481,7 @@ mod tests {
             Network::Mainnet,
             None,
             Some(&wallet_label("Wallet One")),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("first wallet should insert");
         let second = super::super::single_address::add_ethereum_address(
@@ -490,7 +490,7 @@ mod tests {
             Network::Mainnet,
             None,
             Some(&wallet_label("Wallet Two")),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("second wallet should insert");
 
@@ -500,11 +500,16 @@ mod tests {
             user_id,
             first.account_id,
             shared.clone(),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("first account label update should succeed");
-        super::super::labels::update_account_label(user_id, second.account_id, shared, Utc::now())
-            .expect("second account label update should succeed");
+        super::super::labels::update_account_label(
+            user_id,
+            second.account_id,
+            shared,
+            Timestamp::now(),
+        )
+        .expect("second account label update should succeed");
     }
 
     #[test]
@@ -518,7 +523,7 @@ mod tests {
             Network::Mainnet,
             None,
             Some(&Label::parse_with_limit("Move Source", WALLET_LABEL_MAX_LENGTH).expect("valid")),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("source account should be created");
 
@@ -528,7 +533,7 @@ mod tests {
             Network::Mainnet,
             None,
             Some(&Label::parse_with_limit("Move Target", WALLET_LABEL_MAX_LENGTH).expect("valid")),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("target wallet should be created");
 
@@ -538,7 +543,7 @@ mod tests {
             find_account_wallet_and_updated_at(&before_wallets, source.account_id)
                 .expect("source account should exist before move");
 
-        let move_time = before_updated_at + chrono::Duration::minutes(5);
+        let move_time = before_updated_at + jiff::SignedDuration::from_mins(5);
         move_account_to_wallet(user_id, source.account_id, target.wallet_id, move_time)
             .expect("move should succeed");
 
@@ -561,17 +566,22 @@ mod tests {
             user_id,
             &test_eth_address(),
             "Move Source",
-            Utc::now(),
+            Timestamp::now(),
         );
         let target = create_eth_wallet_account_fixture(
             user_id,
             &second_eth_address(),
             "Move Target",
-            Utc::now(),
+            Timestamp::now(),
         );
 
-        move_account_to_wallet(user_id, source.account_id, target.wallet_id, Utc::now())
-            .expect("move should succeed");
+        move_account_to_wallet(
+            user_id,
+            source.account_id,
+            target.wallet_id,
+            Timestamp::now(),
+        )
+        .expect("move should succeed");
 
         let wallets = super::super::loaders::list_wallets(user_id).expect("wallets should load");
         let moved_label = find_account_label(&wallets, source.account_id)
@@ -591,19 +601,19 @@ mod tests {
             user_id,
             &test_eth_address(),
             "Move Source",
-            Utc::now(),
+            Timestamp::now(),
         );
         let target = create_eth_wallet_account_fixture(
             user_id,
             &second_eth_address(),
             "Move Target",
-            Utc::now(),
+            Timestamp::now(),
         );
         let existing_renamed = add_eth_account_to_existing_wallet_fixture(
             user_id,
             &third_eth_address(),
             target.wallet_id,
-            Utc::now(),
+            Timestamp::now(),
         );
         super::super::labels::update_account_label(
             user_id,
@@ -613,12 +623,17 @@ mod tests {
                 ACCOUNT_LABEL_MAX_LENGTH,
             )
             .expect("label should parse"),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("existing renamed label should be set");
 
-        move_account_to_wallet(user_id, source.account_id, target.wallet_id, Utc::now())
-            .expect("move should succeed");
+        move_account_to_wallet(
+            user_id,
+            source.account_id,
+            target.wallet_id,
+            Timestamp::now(),
+        )
+        .expect("move should succeed");
 
         let wallets = super::super::loaders::list_wallets(user_id).expect("wallets should load");
         let moved_label = find_account_label(&wallets, source.account_id)
@@ -638,14 +653,14 @@ mod tests {
             user_id,
             &test_eth_address(),
             "Move Target",
-            Utc::now(),
+            Timestamp::now(),
         );
 
         let result = move_account_to_wallet(
             user_id,
             DigitalAssetAccountId::new(),
             target.wallet_id,
-            Utc::now(),
+            Timestamp::now(),
         );
 
         assert!(matches!(result, Err(MoveAccountDbError::AccountNotFound)));
@@ -660,11 +675,15 @@ mod tests {
             user_id,
             &test_eth_address(),
             "Move Source",
-            Utc::now(),
+            Timestamp::now(),
         );
 
-        let result =
-            move_account_to_wallet(user_id, source.account_id, WalletId::new(), Utc::now());
+        let result = move_account_to_wallet(
+            user_id,
+            source.account_id,
+            WalletId::new(),
+            Timestamp::now(),
+        );
 
         assert!(matches!(
             result,
@@ -681,11 +700,15 @@ mod tests {
             user_id,
             &test_eth_address(),
             "Same Wallet Source",
-            Utc::now(),
+            Timestamp::now(),
         );
 
-        let result =
-            move_account_to_wallet(user_id, source.account_id, source.wallet_id, Utc::now());
+        let result = move_account_to_wallet(
+            user_id,
+            source.account_id,
+            source.wallet_id,
+            Timestamp::now(),
+        );
 
         assert!(matches!(
             result,
@@ -710,7 +733,7 @@ mod tests {
             None,
             Some(&wallet_label("Shared-Key Source Wallet")),
             100,
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("first shared-key account should insert");
         let second = super::super::xpub::add_xpub_wallet(
@@ -719,7 +742,7 @@ mod tests {
             Some(first.wallet_id),
             None,
             100,
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("second shared-key account should insert");
 
@@ -727,10 +750,10 @@ mod tests {
             user_id,
             &test_eth_address(),
             "Shared-Key Target Wallet",
-            Utc::now(),
+            Timestamp::now(),
         );
 
-        let move_time = Utc::now() + chrono::Duration::minutes(5);
+        let move_time = Timestamp::now() + jiff::SignedDuration::from_mins(5);
         move_account_to_wallet(user_id, first.account_id, target.wallet_id, move_time)
             .expect("moving one sibling should move the full family");
 
@@ -763,7 +786,7 @@ mod tests {
             None,
             Some(&wallet_label("Single-Key Source Wallet")),
             100,
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("single shared-key account should insert");
 
@@ -771,11 +794,16 @@ mod tests {
             user_id,
             &test_eth_address(),
             "Single-Key Target Wallet",
-            Utc::now(),
+            Timestamp::now(),
         );
 
-        move_account_to_wallet(user_id, source.account_id, target.wallet_id, Utc::now())
-            .expect("move should succeed when no sibling normalized key accounts exist");
+        move_account_to_wallet(
+            user_id,
+            source.account_id,
+            target.wallet_id,
+            Timestamp::now(),
+        )
+        .expect("move should succeed when no sibling normalized key accounts exist");
     }
 
     #[test]
@@ -795,7 +823,7 @@ mod tests {
             None,
             Some(&wallet_label("Shared-Key Source For Create+Move")),
             100,
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("first shared-key account should insert");
         let second = super::super::xpub::add_xpub_wallet(
@@ -804,7 +832,7 @@ mod tests {
             Some(first.wallet_id),
             None,
             100,
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("second shared-key account should insert");
 
@@ -812,19 +840,19 @@ mod tests {
             user_id,
             &test_eth_address(),
             "Shared-Key Target Wallet",
-            Utc::now(),
+            Timestamp::now(),
         );
         let target_second = add_eth_account_to_existing_wallet_fixture(
             user_id,
             &second_eth_address(),
             target.wallet_id,
-            Utc::now(),
+            Timestamp::now(),
         );
         let target_third = add_eth_account_to_existing_wallet_fixture(
             user_id,
             &third_eth_address(),
             target.wallet_id,
-            Utc::now(),
+            Timestamp::now(),
         );
 
         super::super::labels::update_account_label(
@@ -832,7 +860,7 @@ mod tests {
             target.account_id,
             Label::parse_with_limit("Bitcoin Account 1", ACCOUNT_LABEL_MAX_LENGTH)
                 .expect("conflicting label should parse"),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("target label should update");
         super::super::labels::update_account_label(
@@ -840,7 +868,7 @@ mod tests {
             target_second.account_id,
             Label::parse_with_limit("Bitcoin Account 2", ACCOUNT_LABEL_MAX_LENGTH)
                 .expect("conflicting label should parse"),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("target label should update");
         super::super::labels::update_account_label(
@@ -851,12 +879,17 @@ mod tests {
                 ACCOUNT_LABEL_MAX_LENGTH,
             )
             .expect("conflicting renamed label should parse"),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("target renamed label should update");
 
-        move_account_to_wallet(user_id, first.account_id, target.wallet_id, Utc::now())
-            .expect("family move should succeed with per-sibling relabeling");
+        move_account_to_wallet(
+            user_id,
+            first.account_id,
+            target.wallet_id,
+            Timestamp::now(),
+        )
+        .expect("family move should succeed with per-sibling relabeling");
 
         let wallets = super::super::loaders::list_wallets(user_id)
             .expect("wallets should load after family move");
@@ -887,7 +920,7 @@ mod tests {
             None,
             Some(&wallet_label("Shared-Key Source For Create+Move")),
             100,
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("first shared-key account should insert");
         let second = super::super::xpub::add_xpub_wallet(
@@ -896,11 +929,11 @@ mod tests {
             Some(first.wallet_id),
             None,
             100,
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("second shared-key account should insert");
 
-        let move_time = Utc::now() + chrono::Duration::minutes(5);
+        let move_time = Timestamp::now() + jiff::SignedDuration::from_mins(5);
         let destination_label =
             Label::parse_with_limit("Family Destination Wallet", WALLET_LABEL_MAX_LENGTH)
                 .expect("destination label should parse");
@@ -932,10 +965,10 @@ mod tests {
             user_id,
             &test_eth_address(),
             "Original Wallet",
-            Utc::now(),
+            Timestamp::now(),
         );
 
-        let move_time = Utc::now() + chrono::Duration::minutes(5);
+        let move_time = Timestamp::now() + jiff::SignedDuration::from_mins(5);
         let new_wallet_label =
             Label::parse_with_limit("Moved Account Wallet", WALLET_LABEL_MAX_LENGTH)
                 .expect("valid");
@@ -981,7 +1014,7 @@ mod tests {
             None,
             Some(&wallet_label("Rollback Source Wallet")),
             100,
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("first shared-key account should insert");
         let second = super::super::xpub::add_xpub_wallet(
@@ -990,7 +1023,7 @@ mod tests {
             Some(first.wallet_id),
             None,
             100,
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("second shared-key account should insert");
 
@@ -1000,18 +1033,22 @@ mod tests {
             second.account_id,
             corrupted_wallet_id,
             "",
-            Utc::now(),
+            Timestamp::now(),
         );
 
         let target = create_eth_wallet_account_fixture(
             user_id,
             &test_eth_address(),
             "Rollback Target Wallet",
-            Utc::now(),
+            Timestamp::now(),
         );
 
-        let result =
-            move_account_to_wallet(user_id, first.account_id, target.wallet_id, Utc::now());
+        let result = move_account_to_wallet(
+            user_id,
+            first.account_id,
+            target.wallet_id,
+            Timestamp::now(),
+        );
         assert!(matches!(result, Err(MoveAccountDbError::Internal(_))));
 
         assert_eq!(
@@ -1041,7 +1078,7 @@ mod tests {
             None,
             Some(&wallet_label("Rollback Create+Move Source")),
             100,
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("first shared-key account should insert");
         let second = super::super::xpub::add_xpub_wallet(
@@ -1050,7 +1087,7 @@ mod tests {
             Some(first.wallet_id),
             None,
             100,
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("second shared-key account should insert");
 
@@ -1060,7 +1097,7 @@ mod tests {
             second.account_id,
             corrupted_wallet_id,
             "",
-            Utc::now(),
+            Timestamp::now(),
         );
 
         let created_label =
@@ -1070,7 +1107,7 @@ mod tests {
             user_id,
             first.account_id,
             created_label.clone(),
-            Utc::now(),
+            Timestamp::now(),
         );
         assert!(matches!(result, Err(MoveAccountDbError::Internal(_))));
 
@@ -1109,8 +1146,8 @@ mod tests {
         let account_id = DigitalAssetAccountId::new();
         let accessor_id = WalletAccessorId::new();
         let hd_key_id = HdKeyId::new();
-        let now = Utc::now();
-        let timestamp = now.to_rfc3339();
+        let now = Timestamp::now();
+        let timestamp = crate::timestamps::rfc3339(now);
         let xpub = test_account_xpub(0);
 
         with_user_db_mut(user_id, |conn| -> Result<(), DbError> {
@@ -1221,7 +1258,7 @@ mod tests {
             user_id,
             account_id,
             target_wallet_id,
-            now + chrono::Duration::minutes(1),
+            now + jiff::SignedDuration::from_mins(1),
         )
         .expect("move should succeed");
 

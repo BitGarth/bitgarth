@@ -3,7 +3,7 @@ use super::types::ChainTipStateRow;
 use crate::models::parse_datetime;
 use crate::transactions::ChainTipHeight;
 use crate::wallets::{Network, SyncedAssetId};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use ulid::Ulid;
 
@@ -11,7 +11,7 @@ pub(crate) fn upsert_chain_tip_state(
     asset_id: SyncedAssetId,
     network: Network,
     chain_tip_height: ChainTipHeight,
-    updated_at: DateTime<Utc>,
+    updated_at: Timestamp,
 ) -> Result<(), DbError> {
     super::super::with_db_mut(|conn| {
         conn.execute(
@@ -25,7 +25,7 @@ pub(crate) fn upsert_chain_tip_state(
                 asset_id.as_str(),
                 network.as_str(),
                 chain_tip_height.value(),
-                updated_at.to_rfc3339(),
+                crate::timestamps::rfc3339(updated_at),
             ],
         )
         .map_err(|err| DbError::new(format!("Failed to upsert chain tip state: {err}")))?;

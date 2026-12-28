@@ -12,7 +12,7 @@ use crate::wallets::{
     RawManualAssetAssertionNote, ValidatedManualAssetAssertionNote,
     ValidatedManualAssetBalanceLiteral, ValidatedManualAssetUnitCode,
 };
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{Timestamp, civil::Date};
 use serde::Deserialize;
 use std::collections::HashSet;
 
@@ -43,7 +43,7 @@ struct ImportHeader {
 #[derive(Debug, Deserialize)]
 pub(super) struct WalletDataImportPayload {
     version: u16,
-    exported_at: DateTime<Utc>,
+    exported_at: Timestamp,
     bitgarth_version: String,
     wallets: Vec<WalletDataImportWallet>,
     pub(super) settings: Option<WalletDataImportSettings>,
@@ -69,7 +69,7 @@ struct WalletDataImportWallet {
     label: String,
     master_fingerprint: Option<String>,
     identity_source: crate::wallets::IdentitySource,
-    verified_at: Option<DateTime<Utc>>,
+    verified_at: Option<Timestamp>,
     accessors: Vec<WalletDataImportAccessor>,
     digital_asset_accounts: Vec<WalletDataImportDigitalAssetAccount>,
     #[serde(default)]
@@ -94,7 +94,7 @@ struct WalletDataImportDigitalAssetAccount {
     network: Network,
     account_kind: AccountKind,
     #[serde(default)]
-    created_at: Option<DateTime<Utc>>,
+    created_at: Option<Timestamp>,
     #[serde(default)]
     sync_slot: Option<WalletDataImportSyncSlot>,
     hd_keys: Vec<WalletDataImportHdKey>,
@@ -104,7 +104,7 @@ struct WalletDataImportDigitalAssetAccount {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct WalletDataImportSyncSlot {
-    pub(super) selected_at: DateTime<Utc>,
+    pub(super) selected_at: Timestamp,
     #[serde(rename = "selected_under_tier")]
     _selected_under_tier: EntitlementTier,
 }
@@ -148,9 +148,9 @@ struct WalletDataImportManualAssetAccount {
     label: String,
     asset_instance_id: ManualAssetInstanceIdView,
     #[serde(default)]
-    created_at: Option<DateTime<Utc>>,
+    created_at: Option<Timestamp>,
     #[serde(default)]
-    admitted_at: Option<DateTime<Utc>>,
+    admitted_at: Option<Timestamp>,
     unit_code: Option<String>,
     decimal_precision: Option<u8>,
     symbol: Option<String>,
@@ -182,7 +182,7 @@ enum WalletDataImportManualAssetAccountAny {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WalletDataImportBalanceAssertion {
-    asserted_on: NaiveDate,
+    asserted_on: Date,
     balance_amount: String,
     note: Option<String>,
 }
@@ -214,7 +214,7 @@ pub(super) struct ParsedImportedNativeAccount {
     pub(super) asset_id: SyncedAssetId,
     pub(super) network: Network,
     pub(super) account_kind: AccountKind,
-    pub(super) created_at: Option<DateTime<Utc>>,
+    pub(super) created_at: Option<Timestamp>,
     pub(super) sync_slot: Option<WalletDataImportSyncSlot>,
     pub(super) hd_keys: Vec<ParsedImportedHdKey>,
     pub(super) addresses: Vec<ParsedImportedAddress>,
@@ -222,7 +222,7 @@ pub(super) struct ParsedImportedNativeAccount {
 
 #[derive(Debug, Clone)]
 pub(super) struct ParsedImportedBalanceAssertion {
-    pub(super) asserted_on: NaiveDate,
+    pub(super) asserted_on: Date,
     pub(super) balance: ValidatedManualAssetBalanceLiteral,
     pub(super) note: Option<ValidatedManualAssetAssertionNote>,
 }
@@ -230,8 +230,8 @@ pub(super) struct ParsedImportedBalanceAssertion {
 #[derive(Debug, Clone)]
 pub(super) struct ParsedImportedManualAccount {
     pub(super) label: Label,
-    pub(super) created_at: Option<DateTime<Utc>>,
-    pub(super) admitted_at: Option<DateTime<Utc>>,
+    pub(super) created_at: Option<Timestamp>,
+    pub(super) admitted_at: Option<Timestamp>,
     pub(super) snapshot: ParsedImportedManualAssetSnapshot,
     pub(super) assertions: Vec<ParsedImportedBalanceAssertion>,
 }
@@ -549,7 +549,7 @@ fn parse_imported_native_account(
 fn parse_imported_balance_assertions(
     raw: &[WalletDataImportBalanceAssertion],
     account_label: &str,
-    today: NaiveDate,
+    today: Date,
 ) -> Result<Vec<ParsedImportedBalanceAssertion>, WalletDataImportDbError> {
     let mut assertions = Vec::with_capacity(raw.len());
     for assertion in raw {
@@ -866,7 +866,7 @@ fn parse_manual_asset_display_scale(
 
 fn parse_imported_structured_manual_account(
     account: &WalletDataImportManualAssetAccount,
-    today: NaiveDate,
+    today: Date,
     preserve_account_created_at: bool,
 ) -> Result<ParsedImportedManualAccount, WalletDataImportDbError> {
     let label = parse_account_label(&account.label)?;
@@ -888,7 +888,7 @@ fn parse_imported_structured_manual_account(
 
 fn parse_imported_wallet(
     wallet: &WalletDataImportWallet,
-    today: NaiveDate,
+    today: Date,
     preserve_account_created_at: bool,
 ) -> Result<ParsedImportedWallet, WalletDataImportDbError> {
     let label = parse_wallet_label(&wallet.label)?;
@@ -937,7 +937,7 @@ fn parse_imported_wallet(
 
 pub(super) fn parse_imported_wallets(
     payload: &WalletDataImportPayload,
-    today: NaiveDate,
+    today: Date,
 ) -> Result<Vec<ParsedImportedWallet>, WalletDataImportDbError> {
     let preserve_account_created_at = payload.version >= WALLET_DATA_VERSION_V5;
     payload

@@ -1,35 +1,34 @@
 use super::error::DbError;
 use crate::payments::types::EntitlementTier;
 use crate::wallets::DigitalAssetAccountId;
-use chrono::{DateTime, SecondsFormat, TimeDelta, Timelike, Utc};
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::params;
 
-pub(crate) fn format_admission_timestamp(value: DateTime<Utc>) -> String {
-    value.to_rfc3339_opts(SecondsFormat::Micros, true)
+pub(crate) fn format_admission_timestamp(value: Timestamp) -> String {
+    value.strftime("%FT%T%.6fZ").to_string()
 }
 
 pub(crate) fn next_admission_timestamp(
-    now: DateTime<Utc>,
-    previous: Option<DateTime<Utc>>,
-) -> Result<DateTime<Utc>, DbError> {
-    let truncate = |value: DateTime<Utc>| {
-        value
-            .with_nanosecond(value.nanosecond() / 1_000 * 1_000)
-            .ok_or_else(|| DbError::new("Invalid admission timestamp"))
+    now: Timestamp,
+    previous: Option<Timestamp>,
+) -> Result<Timestamp, DbError> {
+    let truncate = |value: Timestamp| {
+        Timestamp::from_microsecond(value.as_microsecond())
+            .map_err(|_| DbError::new("Invalid admission timestamp"))
     };
     let now = truncate(now)?;
     match previous {
         Some(previous) => {
             let next = truncate(previous)?
-                .checked_add_signed(TimeDelta::microseconds(1))
-                .ok_or_else(|| DbError::new("Admission timestamp overflow"))?;
+                .checked_add(SignedDuration::from_micros(1))
+                .map_err(|_| DbError::new("Admission timestamp overflow"))?;
             Ok(now.max(next))
         }
         None => Ok(now),
     }
 }
 
-fn parse_admission_timestamp(raw: &str) -> Result<DateTime<Utc>, DbError> {
+fn parse_admission_timestamp(raw: &str) -> Result<Timestamp, DbError> {
     raw.parse()
         .map_err(|error| DbError::new(format!("Invalid account admission timestamp: {error}")))
 }
@@ -37,7 +36,7 @@ fn parse_admission_timestamp(raw: &str) -> Result<DateTime<Utc>, DbError> {
 fn last_admission_timestamp(
     tx: &rusqlite::Transaction<'_>,
     sql: &'static str,
-) -> Result<Option<DateTime<Utc>>, DbError> {
+) -> Result<Option<Timestamp>, DbError> {
     let raw: Option<String> = tx
         .query_row(sql, [], |row| row.get(0))
         .map_err(|error| DbError::new(format!("Failed to load last admission: {error}")))?;
@@ -47,7 +46,7 @@ fn last_admission_timestamp(
 pub(crate) fn enroll_native_account_in_tx(
     tx: &rusqlite::Transaction<'_>,
     account_id: DigitalAssetAccountId,
-    now: DateTime<Utc>,
+    now: Timestamp,
     tier: &EntitlementTier,
 ) -> Result<(), DbError> {
     let previous = last_admission_timestamp(tx, "SELECT MAX(selected_at) FROM account_sync_slots")?;
@@ -64,7 +63,7 @@ pub(crate) fn enroll_native_account_in_tx(
 
 pub(crate) fn next_manual_admission_timestamp_in_tx(
     tx: &rusqlite::Transaction<'_>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<String, DbError> {
     let previous =
         last_admission_timestamp(tx, "SELECT MAX(admitted_at) FROM manual_asset_accounts")?;
@@ -76,7 +75,7 @@ pub(crate) fn next_manual_admission_timestamp_in_tx(
 fn ordered_rows(
     conn: &rusqlite::Connection,
     sql: &str,
-) -> Result<Vec<(String, DateTime<Utc>)>, DbError> {
+) -> Result<Vec<(String, Timestamp)>, DbError> {
     let mut stmt = conn
         .prepare(sql)
         .map_err(|error| DbError::new(format!("Failed to prepare admission rows: {error}")))?;
@@ -97,7 +96,7 @@ fn ordered_rows(
 
 pub(crate) fn backfill_account_admission_conn(
     conn: &mut rusqlite::Connection,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     let tx = conn
         .transaction()
@@ -175,7 +174,7 @@ mod tests {
     use super::*;
     use rusqlite::{Connection, OptionalExtension};
 
-    fn at(raw: &str) -> DateTime<Utc> {
+    fn at(raw: &str) -> Timestamp {
         raw.parse().expect("fixed timestamp should parse")
     }
 

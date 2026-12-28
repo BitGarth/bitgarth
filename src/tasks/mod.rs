@@ -55,8 +55,8 @@ use crate::models::UserId;
 use crate::transactions::{
     SyncIntegrationId, TransactionSyncEvent, TransactionSyncRunId, TransactionSyncScope,
 };
-use chrono::{DateTime, Utc};
 use dioxus::logger::tracing;
+use jiff::Timestamp;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
@@ -344,7 +344,7 @@ enum ManagerCommand {
 enum JobReport {
     Summary(String),
     WalletSync(
-        UserTransactionMonitorScheduleHint,
+        Option<UserTransactionMonitorScheduleHint>,
         crate::transactions::AggregateSyncResult,
     ),
     SharedPrices(Result<SharedPriceHistorySummary, SharedPriceHistorySummary>),
@@ -389,7 +389,7 @@ fn users_eligible_for_transaction_monitoring(
 
 fn automatic_sync_freshness_summary(
     user_id: UserId,
-    now_utc: DateTime<Utc>,
+    now_utc: Timestamp,
 ) -> Result<AutomaticSyncFreshnessSummary, String> {
     let account_snapshots = load_account_sync_snapshots(user_id)
         .map_err(|err| format!("load_account_sync_snapshots failed: {err}"))?;
@@ -455,7 +455,7 @@ fn blocked_integrations_for_summary(
 fn automatic_sync_decision_for_user(
     user_id: UserId,
     now: Instant,
-    now_utc: DateTime<Utc>,
+    now_utc: Timestamp,
 ) -> AutomaticSyncDecision {
     if is_automatic_sync_suppressed(crate::sync_control::sync_control_mode()) {
         return AutomaticSyncDecision::Skip {
@@ -492,7 +492,7 @@ fn register_scheduled_app_job(
     interval: Duration,
     first_run_delay: Duration,
     now: Instant,
-    now_utc: DateTime<Utc>,
+    now_utc: Timestamp,
 ) {
     let key = JobKey::app(job_id);
     jobs.insert(
@@ -514,7 +514,7 @@ fn register_static_app_jobs(
     jobs: &mut HashMap<JobKey, JobState>,
     channel: Channel,
     now: Instant,
-    now_utc: DateTime<Utc>,
+    now_utc: Timestamp,
 ) {
     register_scheduled_app_job(
         jobs,
@@ -560,7 +560,7 @@ impl TaskManager {
         command_rx: mpsc::Receiver<ManagerCommand>,
     ) -> Self {
         let now = Instant::now();
-        let now_utc = Utc::now();
+        let now_utc = Timestamp::now();
         let mut jobs = HashMap::new();
         register_static_app_jobs(&mut jobs, crate::channel::channel(), now, now_utc);
 
@@ -580,6 +580,9 @@ impl TaskManager {
         tracing::info!("tasks: task manager loop started");
         let mut ticker = tokio::time::interval(MANAGER_LOOP_TICK);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let period = Duration::from_secs(60);
+        let mut lookup_reports = tokio::time::interval_at(Instant::now() + period, period);
+        lookup_reports.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
         loop {
             if self.shutting_down && self.jobs.values().all(|state| !state.running) {
@@ -592,6 +595,7 @@ impl TaskManager {
                 _ = ticker.tick(), if !self.shutting_down && !TASK_MANAGER_SHUTTING_DOWN.load(Ordering::Acquire) => {
                     self.handle_schedule_tick();
                 }
+                _ = lookup_reports.tick() => crate::services::interactive_lookups::flush_summary(),
                 maybe_command = self.command_rx.recv() => {
                     let Some(command) = maybe_command else {
                         tracing::warn!("tasks: manager command channel closed, task manager loop stopping");
@@ -607,7 +611,7 @@ impl TaskManager {
         &mut self,
         user_id: UserId,
         now: Instant,
-        now_utc: DateTime<Utc>,
+        now_utc: Timestamp,
     ) -> bool {
         let key = JobKey::User {
             job_id: JobId::UserTransactionMonitor,
@@ -638,7 +642,7 @@ impl TaskManager {
         &mut self,
         user_id: UserId,
         now: Instant,
-        now_utc: DateTime<Utc>,
+        now_utc: Timestamp,
     ) -> bool {
         let key = JobKey::User {
             job_id: JobId::PriceHistoryReconciliation,
@@ -668,7 +672,7 @@ impl TaskManager {
     fn sync_user_transaction_jobs(
         &mut self,
         now: Instant,
-        now_utc: DateTime<Utc>,
+        now_utc: Timestamp,
     ) -> Vec<TriggerRequest> {
         self.sync_user_transaction_jobs_with(
             now,
@@ -684,7 +688,7 @@ impl TaskManager {
     fn sync_user_transaction_jobs_with(
         &mut self,
         now: Instant,
-        now_utc: DateTime<Utc>,
+        now_utc: Timestamp,
         load_open: impl FnOnce() -> Result<Vec<UserId>, String>,
         load_sessions: impl FnOnce() -> Result<Vec<UserId>, String>,
     ) -> Vec<TriggerRequest> {
@@ -783,7 +787,7 @@ impl TaskManager {
         }
 
         let now = Instant::now();
-        let now_utc = Utc::now();
+        let now_utc = Timestamp::now();
         match key {
             JobKey::User {
                 job_id: JobId::UserTransactionMonitor,
@@ -806,7 +810,7 @@ impl TaskManager {
     fn handle_schedule_tick(&mut self) {
         let now = Instant::now();
         self.client_runs.prune(now);
-        let now_utc = Utc::now();
+        let now_utc = Timestamp::now();
         let automatic_requests = self.sync_user_transaction_jobs(now, now_utc);
         for request in automatic_requests {
             let _ = self.apply_trigger(request);
@@ -993,15 +997,21 @@ impl TaskManager {
                 apply_completion_schedule_hint(
                     state,
                     completion.request.key,
-                    Some(hint),
+                    hint,
                     Instant::now(),
-                    Utc::now(),
+                    Timestamp::now(),
                 );
             }
             Ok(JobReport::SharedPrices(result)) => {
                 let (Ok(summary) | Err(summary)) = &result;
                 if let Some(retry_at) = summary.retry_at {
-                    defer_until_retry_at(state, retry_at, Instant::now(), Utc::now());
+                    schedule_shared_retry(
+                        state,
+                        retry_at,
+                        summary.reason == "paced",
+                        Instant::now(),
+                        Timestamp::now(),
+                    );
                 }
                 log_shared_price_history(result, duration_ms);
             }
@@ -1043,7 +1053,7 @@ fn apply_completion_schedule_hint(
     key: JobKey,
     next_due_hint: Option<UserTransactionMonitorScheduleHint>,
     now: Instant,
-    now_utc: DateTime<Utc>,
+    now_utc: Timestamp,
 ) {
     let Some(next_due_hint) = next_due_hint else {
         return;
@@ -1055,12 +1065,22 @@ fn apply_completion_schedule_hint(
 
 /// Starts the next run once a provider backoff ends, so a fixed tick that lands
 /// just before the deadline doesn't waste a run.
-fn defer_until_retry_at(state: &mut JobState, retry_at: i64, now: Instant, now_utc: DateTime<Utc>) {
+fn schedule_shared_retry(
+    state: &mut JobState,
+    retry_at: i64,
+    paced: bool,
+    now: Instant,
+    now_utc: Timestamp,
+) {
     let wait_ms = retry_at
         .saturating_mul(1000)
-        .saturating_sub(now_utc.timestamp_millis());
-    let due_at = now + Duration::from_millis(u64::try_from(wait_ms).unwrap_or(0));
-    state.next_due_at = state.next_due_at.max(due_at);
+        .saturating_sub(now_utc.as_millisecond());
+    let due = now + Duration::from_millis(u64::try_from(wait_ms).unwrap_or(0));
+    state.next_due_at = if paced {
+        due
+    } else {
+        state.next_due_at.max(due)
+    };
 }
 
 fn execute_job(request: TriggerRequest, paired: bool) -> Result<JobReport, &'static str> {
@@ -1115,9 +1135,17 @@ fn execute_job(request: TriggerRequest, paired: bool) -> Result<JobReport, &'sta
                 user_id,
             },
             TriggerParams::UserTransactionMonitor(params),
-        ) => jobs::user_transaction_monitor::run(user_id, request.source, params, paired)
-            .map(|(summary, result)| JobReport::WalletSync(summary.schedule_hint, result))
-            .map_err(|error| error.log_category()),
+        ) => Ok(
+            match jobs::user_transaction_monitor::run(user_id, request.source, params, paired) {
+                Ok((summary, outcome)) => {
+                    JobReport::WalletSync(Some(summary.schedule_hint), outcome)
+                }
+                // The wallet worker already logged its terminal failure with the run ID.
+                Err(_) => {
+                    JobReport::WalletSync(None, crate::transactions::AggregateSyncResult::Failure)
+                }
+            },
+        ),
         (
             JobKey::User {
                 job_id: JobId::PriceHistoryReconciliation,
@@ -1159,17 +1187,17 @@ async fn run_job_and_report_completion(
         .await;
 }
 
-fn next_run_at_utc(now_utc: DateTime<Utc>, interval: Duration) -> Option<DateTime<Utc>> {
-    chrono::Duration::from_std(interval)
+fn next_run_at_utc(now_utc: Timestamp, interval: Duration) -> Option<Timestamp> {
+    jiff::SignedDuration::try_from(interval)
         .ok()
-        .and_then(|delta| now_utc.checked_add_signed(delta))
+        .and_then(|delta| now_utc.checked_add(delta).ok())
 }
 
 fn log_job_registration(
     key: JobKey,
     interval: Duration,
     first_run_delay: Option<Duration>,
-    now_utc: DateTime<Utc>,
+    now_utc: Timestamp,
 ) {
     let next_run_at_utc = first_run_delay.and_then(|delay| next_run_at_utc(now_utc, delay));
     tracing::debug!(
@@ -1181,7 +1209,7 @@ fn log_job_registration(
 fn log_job_rescheduled(
     key: JobKey,
     next_due_hint: UserTransactionMonitorScheduleHint,
-    now_utc: DateTime<Utc>,
+    now_utc: Timestamp,
 ) {
     tracing::debug!(
         job_id = %key.job_id(),
@@ -1208,12 +1236,14 @@ fn log_shared_price_history(
         ($level:expr, $summary:ident) => {{
             let retry_at = $summary
                 .retry_at
-                .and_then(|ts| DateTime::from_timestamp(ts, 0));
+                .and_then(|ts| Timestamp::from_second(ts).ok());
             tracing::event!(
                 $level,
+                provider = "coingecko",
                 reason = $summary.reason,
                 requests_attempted = $summary.requests_attempted,
                 requests_succeeded = $summary.requests_succeeded,
+                provider_failures = $summary.provider_failures,
                 history_limit_responses = $summary.history_limit_responses,
                 rows_written = $summary.rows_written,
                 retry_at_utc = retry_at.as_ref().map(tracing::field::display),
@@ -1223,6 +1253,8 @@ fn log_shared_price_history(
         }};
     }
     match result {
+        Ok(summary) if summary.requests_attempted == 0 => report!(tracing::Level::DEBUG, summary),
+        Ok(summary) if summary.provider_failures > 0 => report!(tracing::Level::WARN, summary),
         Ok(summary) => report!(tracing::Level::INFO, summary),
         Err(summary) => report!(tracing::Level::ERROR, summary),
     }
@@ -1668,7 +1700,7 @@ mod tests {
             job_id: JobId::PriceHistoryReconciliation,
             user_id,
         };
-        manager.insert_price_history_reconciliation_job_if_missing(user_id, now, Utc::now());
+        manager.insert_price_history_reconciliation_job_if_missing(user_id, now, Timestamp::now());
         manager
             .jobs
             .get_mut(&key)
@@ -1705,7 +1737,7 @@ mod tests {
     #[test]
     fn static_app_jobs_include_inactive_cleanup_only_on_hosted_channel() {
         let now = Instant::now();
-        let now_utc = Utc::now();
+        let now_utc = Timestamp::now();
         let mut hosted_jobs = HashMap::new();
         register_static_app_jobs(&mut hosted_jobs, Channel::Hosted, now, now_utc);
 
@@ -1820,7 +1852,7 @@ mod tests {
                 reason: UserTransactionMonitorScheduleReason::UnfinishedWork,
             }),
             now,
-            Utc::now(),
+            Timestamp::now(),
         );
 
         assert_eq!(state.next_due_at, now + Duration::from_secs(60));
@@ -1829,15 +1861,18 @@ mod tests {
     #[test]
     fn defer_until_retry_at_moves_next_run_to_backoff_end_only_when_later() {
         let now = Instant::now();
-        let now_utc = DateTime::from_timestamp_millis(1_000_500).expect("valid timestamp");
+        let now_utc = Timestamp::from_millisecond(1_000_500).expect("valid timestamp");
         let mut state = make_user_sync_job_state(now);
         state.next_due_at = now + Duration::from_secs(60);
 
-        defer_until_retry_at(&mut state, 1_062, now, now_utc);
+        schedule_shared_retry(&mut state, 1_062, false, now, now_utc);
         assert_eq!(state.next_due_at, now + Duration::from_millis(61_500));
 
-        defer_until_retry_at(&mut state, 1_010, now, now_utc);
+        schedule_shared_retry(&mut state, 1_010, false, now, now_utc);
         assert_eq!(state.next_due_at, now + Duration::from_millis(61_500));
+
+        schedule_shared_retry(&mut state, 1_013, true, now, now_utc);
+        assert_eq!(state.next_due_at, now + Duration::from_millis(12_500));
     }
 
     #[test]
@@ -1854,7 +1889,7 @@ mod tests {
                 reason: UserTransactionMonitorScheduleReason::Idle,
             }),
             now,
-            Utc::now(),
+            Timestamp::now(),
         );
 
         assert_eq!(state.next_due_at, now + Duration::from_secs(900));
@@ -1888,7 +1923,7 @@ mod tests {
 
         let requests = manager.sync_user_transaction_jobs_with(
             now,
-            DateTime::UNIX_EPOCH,
+            Timestamp::UNIX_EPOCH,
             || Ok(vec![user_id, other_user_id]),
             || Err("session lookup failed".to_owned()),
         );
@@ -1917,7 +1952,7 @@ mod tests {
 
         let requests = manager.sync_user_transaction_jobs_with(
             now,
-            DateTime::UNIX_EPOCH,
+            Timestamp::UNIX_EPOCH,
             || {
                 open_calls.set(open_calls.get() + 1);
                 Err("open lookup failed".to_owned())
@@ -1933,7 +1968,7 @@ mod tests {
 
         let requests = manager.sync_user_transaction_jobs_with(
             now + Duration::from_secs(29),
-            DateTime::UNIX_EPOCH,
+            Timestamp::UNIX_EPOCH,
             || {
                 open_calls.set(open_calls.get() + 1);
                 Ok(Vec::new())
@@ -1955,13 +1990,13 @@ mod tests {
         let now = Instant::now();
         manager.sync_user_transaction_jobs_with(
             now,
-            DateTime::UNIX_EPOCH,
+            Timestamp::UNIX_EPOCH,
             || Err("open lookup failed".to_owned()),
             || Ok(Vec::new()),
         );
         manager.sync_user_transaction_jobs_with(
             now + Duration::from_secs(30),
-            DateTime::UNIX_EPOCH,
+            Timestamp::UNIX_EPOCH,
             || Ok(Vec::new()),
             || Err("session lookup failed".to_owned()),
         );
@@ -2008,7 +2043,7 @@ mod tests {
         for (seconds, open_fails) in [(0, true), (30, false)] {
             let requests = manager.sync_user_transaction_jobs_with(
                 now + Duration::from_secs(seconds),
-                DateTime::UNIX_EPOCH,
+                Timestamp::UNIX_EPOCH,
                 || {
                     if open_fails {
                         Err("open lookup failed".to_owned())
@@ -2024,7 +2059,7 @@ mod tests {
 
         let requests = manager.sync_user_transaction_jobs_with(
             now + Duration::from_secs(60),
-            DateTime::UNIX_EPOCH,
+            Timestamp::UNIX_EPOCH,
             || Ok(Vec::new()),
             || Ok(Vec::new()),
         );

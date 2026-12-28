@@ -44,6 +44,23 @@ class HomebrewTests(unittest.TestCase):
             checksums.append(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
         (directory / "SHA256SUMS").write_text("".join(checksums))
 
+    def commit_tap(self, repo, message):
+        self.module.command("git", "-C", str(repo), "-c", "user.name=Tap Test",
+                            "-c", "user.email=tap@example.invalid", "-c", "commit.gpgsign=false",
+                            "commit", "-am", message)
+
+    def seed_tap(self, root):
+        upstream, tap = root / "upstream", root / "tap"
+        git = self.module.command
+        git("git", "init", "-b", "main", str(upstream))
+        (upstream / "Formula").mkdir()
+        for product in ("cli", "web"):
+            (upstream / f"Formula/bitgarth-{product}.rb").write_text(formula(product))
+        git("git", "-C", str(upstream), "add", "Formula")
+        self.commit_tap(upstream, "Initial formulae")
+        git("git", "clone", str(upstream), str(tap))
+        return tap, upstream
+
     def test_updates_both_platforms_license_and_preserves_other_content(self):
         hashes = {name: "d" * 64 for name in self.module.archive_names("v1.2.3")}
         for product in ("cli", "web"):
@@ -74,10 +91,7 @@ class HomebrewTests(unittest.TestCase):
 
     def test_bad_archive_leaves_both_formulae_unchanged(self):
         with tempfile.TemporaryDirectory() as directory:
-            tap = Path(directory)
-            (tap / "Formula").mkdir()
-            for product in ("cli", "web"):
-                (tap / f"Formula/bitgarth-{product}.rb").write_text(formula(product))
+            tap, _ = self.seed_tap(Path(directory))
 
             def corrupt(tag, directory):
                 self.seed_download(tag, directory)
@@ -94,11 +108,11 @@ class HomebrewTests(unittest.TestCase):
 
     def test_successful_generation_and_rerun(self):
         with tempfile.TemporaryDirectory() as directory:
-            tap = Path(directory)
-            (tap / "Formula").mkdir()
+            tap, upstream = self.seed_tap(Path(directory))
             paths = [tap / f"Formula/bitgarth-{product}.rb" for product in ("cli", "web")]
-            for path, product in zip(paths, ("cli", "web")):
-                path.write_text(formula(product))
+            with (upstream / "Formula/bitgarth-cli.rb").open("a") as stream:
+                stream.write("# Upstream change\n")
+            self.commit_tap(upstream, "Update shared tap")
             with patch.object(self.module, "binary_release", return_value=("a" * 40, {})), \
                     patch.object(self.module, "require_latest"), \
                     patch.object(self.module, "download_archives", side_effect=self.seed_download), \
@@ -108,6 +122,7 @@ class HomebrewTests(unittest.TestCase):
                 first = [path.read_text() for path in paths]
                 self.module.prepare("v1.2.3", tap)
             self.assertEqual(first, [path.read_text() for path in paths])
+            self.assertIn("# Upstream change", first[0])
             self.assertTrue(all("v1.2.2" not in text for text in first))
 
 

@@ -35,8 +35,8 @@ use crate::transactions::{
     AddressBackfillCursor, AddressBackfillState, ChainTipHeight, MempoolCursorTxid,
     TransactionCount, TransactionSyncEvent, TxCountEstimate,
 };
-use chrono::{DateTime, Utc};
 use dioxus::logger::tracing;
+use jiff::Timestamp;
 use serde::Serialize;
 use std::collections::HashSet;
 
@@ -766,19 +766,11 @@ fn run_mempool_iteration(
                     "paginated mempool page missing fetched cursor".to_string(),
                 )
             })?;
-            update_cursor_after_paginated_page(
-                state,
-                context,
-                page_cursor,
-                next_cursor,
-                page.len(),
-                confirmed_in_page,
-            );
+            update_cursor_after_paginated_page(state, context, page_cursor, next_cursor);
         }
-        let strict_singleton_duplicate_completion = page_cursor_str.as_deref().and_then(|cursor| {
-            strict_singleton_duplicate_completion(state, cursor, &page)
-                .map(|completion| (completion, cursor))
-        });
+        let strict_singleton_duplicate_completion = page_cursor_str
+            .as_deref()
+            .and_then(|cursor| strict_singleton_duplicate_completion(state, cursor, &page));
         let completed_backfill = if state.backfill_active && state.proof_publication_allowed {
             complete_backfill_if_expected_count_reached(state)
         } else {
@@ -811,14 +803,12 @@ fn run_mempool_iteration(
             )?;
         }
 
-        if let Some((completion, cursor_txid)) = strict_singleton_duplicate_completion {
+        if let Some(completion) = strict_singleton_duplicate_completion {
             complete_strict_mempool_history_scan(state, context, completion, _tip_height, true)?;
             tracing::debug!(
                 user_id = %context.run.user_id,
                 run_id = %context.run.run_id,
                 address_id = %context.address.address_id,
-                cursor_txid,
-                confirmed_tx_count = completion.value(),
                 "transactions sync: detected Mempool singleton cursor pagination bug, accepting exact-count terminal page"
             );
         }
@@ -847,7 +837,6 @@ fn run_mempool_iteration(
                 user_id = %context.run.user_id,
                 run_id = %context.run.run_id,
                 address_id = %context.address.address_id,
-                confirmed_tx_count = completion.value(),
                 "transactions sync: mempool expected transaction count reached, treating backfill as complete"
             );
         }
@@ -889,7 +878,7 @@ fn reconcile_mempool_transactions(
     asset_id: crate::wallets::SyncedAssetId,
     network: crate::wallets::Network,
     records: &[crate::db::SyncTransactionRecord],
-    observed_at: DateTime<Utc>,
+    observed_at: Timestamp,
 ) -> Result<crate::db::TransactionSyncReconcileSummary, UserTransactionMonitorError> {
     let summary =
         match reconcile_address_transactions_preserving_invalidation(
@@ -965,8 +954,6 @@ fn update_cursor_after_paginated_page(
     context: &IntegrationIterationContext<'_>,
     fetched_cursor: &str,
     next_cursor: Option<String>,
-    items_seen: usize,
-    confirmed_items_seen: usize,
 ) {
     if next_cursor.as_deref() == Some(fetched_cursor) {
         state.cursor = Some(fetched_cursor.to_string());
@@ -976,9 +963,7 @@ fn update_cursor_after_paginated_page(
             user_id = %context.run.user_id,
             run_id = %context.run.run_id,
             address_id = %context.address.address_id,
-            cursor_txid = %fetched_cursor,
-            items_seen = items_seen,
-            confirmed_items_seen = confirmed_items_seen,
+            provider = "mempool",
             "transactions sync: duplicate mempool cursor page detected, preserving retry cursor"
         );
         return;
@@ -1146,7 +1131,7 @@ fn fetch_and_persist_mempool_transaction_page(
     mempool_client: &MempoolClient,
     page_kind: RawMempoolPageKind,
     page_cursor: Option<&str>,
-    observed_at: DateTime<Utc>,
+    observed_at: Timestamp,
     run_summary: &mut MempoolRunSummary,
 ) -> Result<IngestedMempoolPage, UserTransactionMonitorError> {
     crate::db::debug_assert_user_db_unlocked(context.run.user_id, "mempool transaction page fetch");
@@ -1195,7 +1180,7 @@ fn persist_mempool_transaction_page(
     page: MempoolTransactionPage,
     page_kind: RawMempoolPageKind,
     page_cursor: Option<&str>,
-    observed_at: DateTime<Utc>,
+    observed_at: Timestamp,
 ) -> Result<IngestedMempoolPage, UserTransactionMonitorError> {
     ingest_mempool_page(
         MempoolPageIngestionRequest {
@@ -1555,7 +1540,7 @@ pub(crate) mod tests {
         ChainTransactionStatus, SyncIntegrationId, TrackedAddress, TransactionSyncRunId, TxHash,
     };
     use crate::wallets::{DigitalAssetAddressId, Network, SyncedAssetId};
-    use chrono::{TimeZone, Utc};
+    use jiff::Timestamp;
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::thread;
@@ -1563,12 +1548,12 @@ pub(crate) mod tests {
     use url::Url;
 
     struct FixedClock {
-        now_utc: chrono::DateTime<Utc>,
+        now_utc: jiff::Timestamp,
         now_instant: Instant,
     }
 
     impl FixedClock {
-        fn new(now_utc: chrono::DateTime<Utc>) -> Self {
+        fn new(now_utc: jiff::Timestamp) -> Self {
             Self {
                 now_utc,
                 now_instant: Instant::now(),
@@ -1577,7 +1562,7 @@ pub(crate) mod tests {
     }
 
     impl SyncClock for FixedClock {
-        fn utc_now(&self) -> chrono::DateTime<Utc> {
+        fn utc_now(&self) -> jiff::Timestamp {
             self.now_utc
         }
 
@@ -1616,10 +1601,8 @@ pub(crate) mod tests {
         }
     }
 
-    fn test_now() -> chrono::DateTime<Utc> {
-        Utc.timestamp_opt(1_700_000_000, 0)
-            .single()
-            .expect("valid timestamp")
+    fn test_now() -> jiff::Timestamp {
+        Timestamp::from_second(1_700_000_000).expect("valid timestamp")
     }
 
     fn test_visit() -> MempoolAddressVisit {
@@ -2893,8 +2876,8 @@ pub(crate) mod tests {
             (
                 Some(2),
                 Some(1),
-                Some(now.to_rfc3339()),
-                Some(now.to_rfc3339()),
+                Some(crate::timestamps::rfc3339(now)),
+                Some(crate::timestamps::rfc3339(now)),
                 Some(0),
                 Some(0),
             )
@@ -3638,11 +3621,7 @@ pub(crate) mod tests {
                 status: crate::transactions::ChainTransactionStatus::Confirmed,
                 block_height: Some(1),
                 block_hash: Some("old-block".to_string()),
-                block_time: Some(
-                    Utc.timestamp_opt(1, 0)
-                        .single()
-                        .expect("block time should parse"),
-                ),
+                block_time: Some(Timestamp::from_second(1).expect("block time should parse")),
                 fee_amount: Some(0),
                 inputs: Vec::new(),
                 outputs: vec![crate::db::SyncTransactionOutputRecord {
@@ -3875,7 +3854,7 @@ pub(crate) mod tests {
             SyncedAssetId::Bitcoin,
             Network::Mainnet,
             &[contradicted, invalid],
-            now + chrono::Duration::seconds(1),
+            now + jiff::SignedDuration::from_secs(1),
         )
         .expect_err("later invalid record should fail after the contradiction commits");
 
@@ -4307,8 +4286,6 @@ pub(crate) mod tests {
                 &context,
                 cursor.as_str(),
                 Some(cursor.as_str().to_string()),
-                1,
-                1,
             );
             assert_eq!(state.cursor, Some(cursor.as_str().to_string()));
             assert!(state.run_summary.duplicate_cursor_page_detected);

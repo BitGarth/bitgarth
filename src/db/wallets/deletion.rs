@@ -9,8 +9,8 @@ use crate::db::raw_ingestion::deactivate_source_connection_for_address_tx;
 use crate::db::user_db::with_user_db_mut;
 use crate::models::UserId;
 use crate::wallets::{DigitalAssetAccountId, DigitalAssetAddressId, WalletAccountId, WalletId};
-use chrono::Utc;
 use dioxus::logger::tracing;
+use jiff::Timestamp;
 use rusqlite::params;
 use std::str::FromStr;
 use std::time::Instant;
@@ -53,7 +53,7 @@ fn delete_native_account(
     for address_id_raw in &address_ids_to_remove {
         let address_id = DigitalAssetAddressId::from_str(address_id_raw)
             .map_err(|e| DbError::new(format!("Invalid account address id before delete: {e}")))?;
-        deactivate_source_connection_for_address_tx(tx, address_id, Utc::now())?;
+        deactivate_source_connection_for_address_tx(tx, address_id, Timestamp::now())?;
     }
 
     tx.execute(
@@ -153,7 +153,7 @@ pub(crate) fn delete_wallet(user_id: UserId, wallet_id: WalletId) -> Result<(), 
             let address_id = DigitalAssetAddressId::from_str(address_id_raw).map_err(|e| {
                 DbError::new(format!("Invalid wallet address id before delete: {e}"))
             })?;
-            deactivate_source_connection_for_address_tx(&tx, address_id, Utc::now())?;
+            deactivate_source_connection_for_address_tx(&tx, address_id, Timestamp::now())?;
         }
         tx.execute(
             "DELETE FROM digital_asset_accounts WHERE wallet_id = ?1",
@@ -202,7 +202,7 @@ mod tests {
         Label, Network, SyncedAssetId, ValidatedAddManualAssetAccountRequest,
         WALLET_LABEL_MAX_LENGTH,
     };
-    use chrono::Utc;
+    use jiff::Timestamp;
     use rusqlite::params;
     use ulid::Ulid;
 
@@ -261,7 +261,7 @@ mod tests {
             Network::Mainnet,
             None,
             Some(&wallet_label("Delete Account Wallet")),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("account should be created");
 
@@ -429,7 +429,7 @@ mod tests {
             Network::Mainnet,
             None,
             Some(&wallet_label("Large Delete Wallet")),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("account should be created");
 
@@ -532,7 +532,7 @@ mod tests {
             Network::Mainnet,
             None,
             Some(&wallet_label("Custom Delete Wallet")),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("native wallet account should be created");
 
@@ -560,7 +560,7 @@ mod tests {
                         ),
                 },
             },
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("manual asset account should be created");
 
@@ -594,7 +594,7 @@ mod tests {
             Network::Mainnet,
             None,
             Some(&wallet_label("Shared A")),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("account A should be created");
         let account_b = add_ethereum_address(
@@ -603,7 +603,7 @@ mod tests {
             Network::Mainnet,
             None,
             Some(&wallet_label("Shared B")),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("account B should be created");
 
@@ -687,7 +687,7 @@ mod tests {
             Network::Mainnet,
             None,
             Some(&wallet_label("Last Shared A")),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("account A should be created");
         let account_b = add_ethereum_address(
@@ -696,7 +696,7 @@ mod tests {
             Network::Mainnet,
             None,
             Some(&wallet_label("Last Shared B")),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("account B should be created");
 
@@ -771,7 +771,7 @@ mod tests {
             Some(
                 &Label::parse_with_limit("Delete Wallet", WALLET_LABEL_MAX_LENGTH).expect("valid"),
             ),
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("first account should be created");
         let second = add_ethereum_address(
@@ -780,7 +780,7 @@ mod tests {
             Network::Mainnet,
             Some(&first.wallet_id),
             None,
-            Utc::now(),
+            Timestamp::now(),
         )
         .expect("second account should be created in same wallet");
 

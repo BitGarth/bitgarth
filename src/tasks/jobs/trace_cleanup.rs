@@ -1,8 +1,8 @@
 use crate::db::DbError;
 use crate::models::UserId;
 use crate::project_paths::get_project_dir;
-use chrono::{DateTime, NaiveDate, Utc};
 use dioxus::logger::tracing;
+use jiff::{Timestamp, civil::Date};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -31,8 +31,8 @@ impl TraceRetentionHours {
         Self(hours)
     }
 
-    fn as_duration(self) -> chrono::Duration {
-        chrono::Duration::hours(i64::from(self.0))
+    fn as_duration(self) -> jiff::SignedDuration {
+        jiff::SignedDuration::from_hours(i64::from(self.0))
     }
 }
 
@@ -95,10 +95,17 @@ fn parse_directory_component(name: &OsStr, width: usize, min: u32, max: u32) -> 
     Some(parsed)
 }
 
-fn hour_start_utc(year: i32, month: u32, day: u32, hour: u32) -> Option<DateTime<Utc>> {
-    let date = NaiveDate::from_ymd_opt(year, month, day)?;
-    let datetime = date.and_hms_opt(hour, 0, 0)?;
-    Some(DateTime::from_naive_utc_and_offset(datetime, Utc))
+fn hour_start_utc(year: i32, month: u32, day: u32, hour: u32) -> Option<Timestamp> {
+    let date = Date::new(
+        year.try_into().ok()?,
+        month.try_into().ok()?,
+        day.try_into().ok()?,
+    )
+    .ok()?;
+    let time = jiff::civil::Time::new(hour.try_into().ok()?, 0, 0, 0).ok()?;
+    jiff::tz::Offset::UTC
+        .to_timestamp(date.to_datetime(time))
+        .ok()
 }
 
 fn is_path_symlink(path: &Path) -> Result<bool, std::io::Error> {
@@ -128,7 +135,7 @@ fn is_real_directory_entry(entry: &std::fs::DirEntry, summary: &mut TraceCleanup
 
 fn cleanup_user_trace_tree(
     traces_dir: &Path,
-    cutoff: DateTime<Utc>,
+    cutoff: Timestamp,
     summary: &mut TraceCleanupSummary,
 ) {
     let year_dirs = match std::fs::read_dir(traces_dir) {
@@ -245,7 +252,7 @@ fn cleanup_user_trace_tree(
 
 pub(crate) fn run_for_project_dir_with_now(
     project_dir: &Path,
-    now: DateTime<Utc>,
+    now: Timestamp,
     params: TraceCleanupParams,
 ) -> Result<TraceCleanupSummary, TraceCleanupError> {
     let users_dir = project_dir.join("users");
@@ -312,7 +319,7 @@ pub(crate) fn run_for_project_dir_with_now(
 
 pub(crate) fn run(params: TraceCleanupParams) -> Result<TraceCleanupSummary, TraceCleanupError> {
     let project_dir = get_project_dir().map_err(TraceCleanupError::ProjectPath)?;
-    run_for_project_dir_with_now(&project_dir, Utc::now(), params)
+    run_for_project_dir_with_now(&project_dir, Timestamp::now(), params)
 }
 
 #[cfg(all(test, not(bitgarth_db_unit_only)))]
@@ -320,10 +327,10 @@ mod tests {
     use super::*;
     use std::str::FromStr;
 
-    fn fixed_now() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-02-13T12:30:00Z")
+    fn fixed_now() -> Timestamp {
+        "2026-02-13T12:30:00Z"
+            .parse::<Timestamp>()
             .expect("valid timestamp")
-            .with_timezone(&Utc)
     }
 
     fn fixed_user_id() -> UserId {

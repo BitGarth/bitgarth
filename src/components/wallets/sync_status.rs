@@ -1,18 +1,22 @@
 use super::super::CheckIcon;
-use super::helpers::{format_sync_absolute_time, format_sync_relative_time, sync_result_word};
+use super::helpers::{focus_mounted, format_sync_relative_time, sync_result_word, synced_label};
 use super::sync_state::{
     AccountSyncNowSignal, AccountSyncStateSignal, SyncDisplayStatus, derive_sync_display_status,
 };
+use crate::settings::SettingsState;
+use crate::timezone::format_timestamp;
 use crate::transactions::AccountSyncResult;
 use dioxus::prelude::*;
 
 /// Compact sync status mark for account rows. Click opens the sync record.
 #[component]
 pub(crate) fn AccountSyncStatusPill(account_id: crate::wallets::DigitalAssetAccountId) -> Element {
+    let settings = use_context::<SettingsState>();
     let sync_state = use_context::<AccountSyncStateSignal>();
     let now_signal = use_context::<AccountSyncNowSignal>();
     let now = now_signal();
     let mut record_open = use_signal(|| false);
+    let mut trigger = use_signal(|| None);
 
     let state_map = sync_state.read();
     let state = state_map.get(&account_id);
@@ -25,12 +29,12 @@ pub(crate) fn AccountSyncStatusPill(account_id: crate::wallets::DigitalAssetAcco
         SyncDisplayStatus::Blocked => "Sync blocked: needs an Etherscan API key".to_string(),
         SyncDisplayStatus::Failing { streak } => format!("Sync failing for {streak} runs"),
         SyncDisplayStatus::Retrying => "Last sync did not finish; retrying".to_string(),
-        SyncDisplayStatus::Synced { at } => match (at, now) {
-            (Some(at), Some(now_utc)) => {
-                format!("Synced {}", format_sync_relative_time(now_utc, *at))
-            }
-            _ => "Synced".to_string(),
-        },
+        SyncDisplayStatus::Synced { at } => synced_label(
+            *at,
+            now,
+            (settings.timezone)(),
+            (settings.date_time_format)(),
+        ),
         SyncDisplayStatus::NotSynced => "Not synced yet".to_string(),
     };
 
@@ -66,6 +70,12 @@ pub(crate) fn AccountSyncStatusPill(account_id: crate::wallets::DigitalAssetAcco
 
     rsx! {
         span { class: "sync-status",
+            onkeydown: move |event| {
+                if event.key() == Key::Escape && record_open() {
+                    record_open.set(false);
+                    focus_mounted(trigger());
+                }
+            },
             if record_open() {
                 div {
                     class: "kebab-menu-dismiss-overlay",
@@ -80,11 +90,7 @@ pub(crate) fn AccountSyncStatusPill(account_id: crate::wallets::DigitalAssetAcco
                 "aria-haspopup": "dialog",
                 "aria-expanded": record_open(),
                 onclick: move |_| record_open.set(!record_open()),
-                onkeydown: move |event| {
-                    if event.key() == Key::Escape {
-                        record_open.set(false);
-                    }
-                },
+                onmounted: move |event| trigger.set(Some(event.data())),
                 {mark}
             }
             if record_open() {
@@ -101,6 +107,7 @@ fn SyncRecord(
     account_id: crate::wallets::DigitalAssetAccountId,
     status: SyncDisplayStatus,
 ) -> Element {
+    let settings = use_context::<SettingsState>();
     let sync_state = use_context::<AccountSyncStateSignal>();
     let now_signal = use_context::<AccountSyncNowSignal>();
     let now = now_signal();
@@ -110,12 +117,17 @@ fn SyncRecord(
         return rsx! {
             div { class: "sync-record", role: "dialog", "data-testid": "sync-record",
                 "aria-label": "Sync record",
+                tabindex: "-1",
+                onmounted: move |event| focus_mounted(Some(event.data())),
                 p { class: "sync-record-empty", "No sync activity yet." }
             }
         };
     };
     let snapshot = &state.snapshot;
 
+    let timezone = (settings.timezone)();
+    let date_format = (settings.date_time_format)();
+    let display = |at| format_timestamp(&at, timezone, date_format);
     let last_success = snapshot.last_success_at;
     let latest_run_at = snapshot.last_completed_at;
     let latest_run_word = sync_result_word(snapshot.last_result);
@@ -152,18 +164,20 @@ fn SyncRecord(
     rsx! {
         div { class: "sync-record", role: "dialog", "data-testid": "sync-record",
             "aria-label": "Sync record",
+            tabindex: "-1",
+            onmounted: move |event| focus_mounted(Some(event.data())),
             p { class: "sync-record-eyebrow", "sync record" }
             div { class: "sync-record-line",
                 span { class: "sync-record-k", "Last successful sync" }
                 span { class: "sync-record-leader", "aria-hidden": "true" }
                 span { class: "sync-record-v",
-                    match (last_success, now) {
-                        (Some(at), Some(now_utc)) => rsx! {
-                            "{format_sync_absolute_time(at)} "
-                            span { class: "sync-record-rel", "· {format_sync_relative_time(now_utc, at)}" }
-                        },
-                        (Some(at), None) => rsx! { "{format_sync_absolute_time(at)}" },
-                        (None, _) => rsx! { "never" },
+                    if let Some(at) = last_success {
+                        "{display(at)}"
+                        if let Some(age) = now.and_then(|now| format_sync_relative_time(now, at)) {
+                            span { class: "sync-record-rel", " · {age}" }
+                        }
+                    } else {
+                        "never"
                     }
                 }
             }
@@ -173,7 +187,7 @@ fn SyncRecord(
                 span { class: "sync-record-v",
                     span { class: "sync-record-result is-{latest_run_word}", "{latest_run_word}" }
                     if let Some(at) = latest_run_at {
-                        " · {format_sync_absolute_time(at)}"
+                        " · {display(at)}"
                     }
                 }
             }
@@ -195,7 +209,7 @@ fn SyncRecord(
                     Link { to: crate::Route::Settings { section: None }, "Add API key in Settings" }
                 }
             } else if let Some(retry_at) = next_retry {
-                p { class: "sync-record-foot", "Next retry ≈ {format_sync_absolute_time(retry_at)}" }
+                p { class: "sync-record-foot", "Next retry ≈ {display(retry_at)}" }
             }
         }
     }

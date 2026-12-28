@@ -11,13 +11,18 @@ test("settings exposes update awareness and dismissible banner", async ({ page }
   await page.getByRole("button", { name: "Check now" }).click();
 
   await expect(page.getByText("Version 9.9.9 is available")).toBeVisible();
-  const currentVersionLink = page
-    .locator(".form-group", { hasText: "Current version" })
-    .getByRole("link");
+  const currentVersionGroup = page.locator(".form-group", { hasText: "Current version" });
+  const currentVersionLink = currentVersionGroup.getByTitle(/^Release notes for /);
   const currentVersion = (await currentVersionLink.innerText()).trim();
   await expect(currentVersionLink).toHaveAttribute(
     "href",
     `https://bitgarth.app/releases.html#${currentVersion}`,
+  );
+  const buildLink = currentVersionGroup.getByRole("link", { name: /^[a-f0-9]+$/ });
+  const buildHash = (await buildLink.innerText()).trim();
+  await expect(buildLink).toHaveAttribute(
+    "href",
+    `https://github.com/BitGarth/bitgarth/commit/${buildHash}`,
   );
   await expect(
     page

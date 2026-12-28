@@ -413,22 +413,24 @@ fn day_boundary(
     end_of_day: bool,
     manual: bool,
 ) -> Result<String, CliError> {
-    let day = chrono::NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d")
+    let day = jiff::civil::Date::strptime("%Y-%m-%d", date.trim())
         .map_err(|_| CliError::Usage(format!("{flag} must be a date like 2026-01-31")))?;
-    let time = if end_of_day {
-        chrono::NaiveTime::from_hms_opt(23, 59, 59).unwrap_or(chrono::NaiveTime::MIN)
+    let local = if end_of_day {
+        day.at(23, 59, 59, 0)
     } else {
-        chrono::NaiveTime::MIN
+        day.at(0, 0, 0, 0)
     };
     if manual {
         // Assertion dates are calendar days, independent of the workstation timezone.
-        return Ok(day.and_time(time).and_utc().to_rfc3339());
+        return Ok(local.strftime("%FT%T+00:00").to_string());
     }
-    day.and_time(time)
-        .and_local_timezone(chrono::Local)
-        .earliest()
-        .map(|moment| moment.to_rfc3339())
-        .ok_or_else(|| CliError::Usage(format!("{flag} is not a valid local date")))
+    let local = jiff::tz::TimeZone::system().to_ambiguous_zoned(local);
+    if !matches!(local.offset(), jiff::tz::AmbiguousOffset::Gap { .. })
+        && let Ok(moment) = local.earlier()
+    {
+        return Ok(moment.strftime("%FT%T%:z").to_string());
+    }
+    Err(CliError::Usage(format!("{flag} is not a valid local date")))
 }
 
 fn pagination(start: u32, end: u32, total: u32, page: u32, command: &str) {
@@ -922,7 +924,7 @@ fn set_balance(
     let account = manual_account(&wallets, query)?;
     let date = match date {
         Some(date) => parse_date(&date, "--date")?,
-        None => chrono::Local::now().format("%Y-%m-%d").to_string(),
+        None => jiff::Zoned::now().strftime("%Y-%m-%d").to_string(),
     };
     let body = json!({ "asserted_on": date, "balance": amount.trim(), "note": note });
     let response = match session.send(

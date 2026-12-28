@@ -1,5 +1,5 @@
 use crate::auth::session;
-use chrono::Utc;
+use jiff::Timestamp;
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,7 +68,7 @@ impl From<crate::auth::lifecycle::ClientCapabilityShutdownError> for SessionClea
 pub(crate) fn run(
     _params: SessionCleanupParams,
 ) -> Result<SessionCleanupSummary, SessionCleanupError> {
-    let now = Utc::now();
+    let now = Timestamp::now();
     let expired_capabilities = crate::db::list_expired_client_capabilities(now)?;
     let mut expired_client_capabilities = 0_u64;
     for capability in expired_capabilities {
@@ -188,7 +188,7 @@ mod tests {
         let runtime = acquire_test_runtime().expect("should acquire test runtime");
         let user_id = unique_user_id();
         setup_test_user(user_id);
-        let now = Utc::now();
+        let now = Timestamp::now();
         let capability_id = CapabilityId::from_bytes([62_u8; 32]);
         crate::db::insert_active_client_capability(&ClientCapabilityRecord {
             capability_id,
@@ -198,8 +198,8 @@ mod tests {
             wrap_nonce: Some(vec![2_u8; 12]),
             permission: ClientPermission::BalancesRead,
             permission_cap: None,
-            created_at: now - chrono::Duration::minutes(2),
-            expires_at: Some(now - chrono::Duration::minutes(1)),
+            created_at: now - jiff::SignedDuration::from_mins(2),
+            expires_at: Some(now - jiff::SignedDuration::from_mins(1)),
             last_used_at: None,
             revoked_at: None,
         })

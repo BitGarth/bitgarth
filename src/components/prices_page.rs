@@ -23,8 +23,8 @@ use crate::services::price_history_view::{
 use crate::settings::SettingsState;
 use crate::wallets::WalletReportDateRange;
 use crate::{AuthState, BannerState, Route};
-use chrono::{Datelike, NaiveDate};
 use dioxus::prelude::*;
+use jiff::civil::Date;
 use rust_decimal::{Decimal, RoundingStrategy};
 
 const WALLETS_CSS: Asset = asset!("/assets/wallets.css");
@@ -641,7 +641,7 @@ fn PriceRow(
 ) -> Element {
     match entry {
         PriceHistoryEntry::Gap { from, to } => {
-            let days = (to - from).num_days() + 1;
+            let days = (to - from).get_days() + 1;
             let noun = if days == 1 { "day" } else { "days" };
             let range = if from == to {
                 format_date_for_display(from, date_format)
@@ -669,14 +669,17 @@ fn PriceRow(
             }
         },
         PriceHistoryEntry::YourPrice { at, price, note } => {
-            let tz: chrono_tz::Tz = timezone.into();
-            let local = at.with_timezone(&tz);
-            let date: NaiveDate = local.date_naive();
+            let local = at.to_zoned(timezone.zone());
+            let date: Date = local.date();
+            let clock = match date_format {
+                DateTimeFormat::MonthDayYear12 => "%-I:%M:%S %p %Z",
+                DateTimeFormat::DayMonthYear24 | DateTimeFormat::YearMonthDay24 => "%H:%M:%S %Z",
+            };
             rsx! {
                 tr {
                     td { class: "prices-date",
                         {format_date_for_display(date, date_format)}
-                        span { class: "prices-time", {local.format("%H:%M:%S %Z").to_string()} }
+                        span { class: "prices-time", {local.strftime(clock).to_string()} }
                     }
                     td { class: "prices-source",
                         span { class: "prices-source-own", "Your price" }

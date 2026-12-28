@@ -35,8 +35,6 @@ use crate::models::parse_datetime;
 #[cfg(feature = "server")]
 use axum_extra::extract::cookie::CookieJar;
 #[cfg(feature = "server")]
-use chrono::{DateTime, Utc};
-#[cfg(feature = "server")]
 use cookie::time::Duration as CookieDuration;
 #[cfg(feature = "server")]
 use cookie::{Cookie, SameSite};
@@ -46,6 +44,8 @@ use dioxus::fullstack::http::header::SET_COOKIE;
 use dioxus::fullstack::http::{HeaderMap, Uri};
 #[cfg(feature = "server")]
 use dioxus::fullstack::{FullstackContext, HeaderValue};
+#[cfg(feature = "server")]
+use jiff::Timestamp;
 
 pub(crate) type AuthError = ApiErrorEnvelope;
 
@@ -297,7 +297,7 @@ fn should_use_secure_cookie(ctx: &FullstackContext) -> bool {
 
 #[cfg(feature = "server")]
 fn set_session_cookie(session: &Session) -> Result<(), AuthError> {
-    use chrono::Utc;
+    use jiff::Timestamp;
 
     let Some(ctx) = FullstackContext::current() else {
         #[cfg(feature = "desktop")]
@@ -313,7 +313,10 @@ fn set_session_cookie(session: &Session) -> Result<(), AuthError> {
     };
 
     // Calculate cookie max_age from session expiry
-    let duration_seconds = (session.expires_at - Utc::now()).num_seconds();
+    let duration_seconds = session
+        .expires_at
+        .duration_since(Timestamp::now())
+        .as_secs();
     let max_age = CookieDuration::seconds(duration_seconds);
     let use_secure = should_use_secure_cookie(&ctx);
 
@@ -614,7 +617,7 @@ fn create_user_with_password(
 ) -> Result<User, AuthError> {
     use crate::auth::session::AuthError as SessionAuthError;
     use crate::db::with_db_mut;
-    use chrono::Utc;
+    use jiff::Timestamp;
 
     // Hash the password
     let (password_hash, salt) =
@@ -624,8 +627,8 @@ fn create_user_with_password(
         let tx = conn.transaction()?;
         let user_id = UserId::new();
         let credential_id = CredentialId::new();
-        let now = Utc::now();
-        let now_str = now.to_rfc3339();
+        let now = Timestamp::now();
+        let now_str = crate::timestamps::rfc3339(now);
 
         // Insert user
         tx.execute(
@@ -768,7 +771,7 @@ pub(crate) async fn register(
 
     let duration_minutes = session::SessionTimeoutPolicy::resolve()
         .absolute_timeout
-        .num_minutes()
+        .as_mins()
         .try_into()
         .unwrap_or(1440);
 
@@ -904,7 +907,7 @@ pub(crate) async fn login(
 
     let duration_minutes = session::SessionTimeoutPolicy::resolve()
         .absolute_timeout
-        .num_minutes()
+        .as_mins()
         .try_into()
         .unwrap_or(1440);
 
@@ -919,7 +922,7 @@ pub(crate) async fn login(
         "auth: user db initialized and settings loaded"
     );
 
-    if let Err(error) = record_last_login(user.user_id, Utc::now()) {
+    if let Err(error) = record_last_login(user.user_id, Timestamp::now()) {
         if session::delete_session(&sess.token).is_err() {
             tracing::warn!("auth: failed to remove session after last_login_at write failure");
         }
@@ -1189,11 +1192,11 @@ fn update_password_hash(
 }
 
 #[cfg(feature = "server")]
-fn record_last_login(user_id: UserId, now: DateTime<Utc>) -> Result<(), AuthError> {
+fn record_last_login(user_id: UserId, now: Timestamp) -> Result<(), AuthError> {
     use crate::auth::session::AuthError as SessionAuthError;
     use crate::db::with_db_mut;
 
-    let now = now.to_rfc3339();
+    let now = crate::timestamps::rfc3339(now);
     let result: Result<(), SessionAuthError> = with_db_mut(|conn| {
         conn.execute(
             "UPDATE users SET last_login_at = ?1 WHERE user_id = ?2",
@@ -1645,14 +1648,14 @@ mod tests {
 
         assert_eq!(last_login_at_for_user(register_response.user.user_id), None);
 
-        let before_login = chrono::Utc::now();
+        let before_login = jiff::Timestamp::now();
         let login_response = login(
             RawUsername::new(username),
             RawPlaintextPassword::new("SecurePass123".to_string()),
         )
         .await
         .expect("login should succeed");
-        let after_login = chrono::Utc::now();
+        let after_login = jiff::Timestamp::now();
 
         let raw_last_login = last_login_at_for_user(login_response.user.user_id)
             .expect("successful login should record last_login_at");
@@ -1723,7 +1726,7 @@ mod tests {
         });
         drop_result.expect("test should be able to remove users table");
 
-        let result = record_last_login(UserId::new(), chrono::Utc::now());
+        let result = record_last_login(UserId::new(), jiff::Timestamp::now());
 
         assert!(result.is_err(), "last_login_at write failure must fail");
     }
@@ -1873,7 +1876,7 @@ mod tests {
 
         let username = unique_username("timestampuser");
         let password = RawPlaintextPassword::new("SecurePass123".to_string());
-        let before_register = chrono::Utc::now();
+        let before_register = jiff::Timestamp::now();
 
         let response = register(
             RawUsername::new(username),
@@ -1882,7 +1885,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let after_register = chrono::Utc::now();
+        let after_register = jiff::Timestamp::now();
 
         assert!(
             response.user.created_at >= before_register

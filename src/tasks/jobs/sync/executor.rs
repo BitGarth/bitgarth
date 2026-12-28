@@ -18,14 +18,14 @@ use crate::tasks::jobs::sync::integrations::{
     mempool::MempoolAddressSyncIntegration,
 };
 use crate::wallets::DigitalAssetAddressId;
-use chrono::{DateTime, Utc};
 use dioxus::logger::tracing;
+use jiff::Timestamp;
 use std::collections::HashMap;
 use std::time::Instant;
 
 pub(super) struct AddressSyncExecutionRequest<'a> {
     pub(super) run: RunContext<'a>,
-    pub(super) now_utc: DateTime<Utc>,
+    pub(super) now_utc: Timestamp,
     pub(super) now_instant: Instant,
     pub(super) address: &'a SyncAddress,
     pub(super) chain_tip_cache: &'a mut ChainTipCache,
@@ -886,7 +886,7 @@ mod tests {
             run.user_id,
             account_id,
             crate::transactions::SyncIntegrationId::Mempool,
-            run.started_at + chrono::Duration::seconds(1),
+            run.started_at + jiff::SignedDuration::from_secs(1),
         )
         .expect("recovery start should persist");
         let replay = crate::db::reconcile_address_transactions(
@@ -894,7 +894,7 @@ mod tests {
             SyncedAssetId::Bitcoin,
             Network::Mainnet,
             &[],
-            run.started_at + chrono::Duration::seconds(1),
+            run.started_at + jiff::SignedDuration::from_secs(1),
         )
         .expect("empty replay should reconcile");
         assert_eq!(replay.new_tx_count.value(), 0);

@@ -501,8 +501,12 @@ async fn test_delete_malformed_json_returns_bad_request() {
 
 fn seed_daily_price(asset_id: &str, currency: &str, date: &str, price: &str) {
     let conn = crate::db::initialize_prices_db().expect("prices db");
-    let date_utc = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").expect("date");
-    let at = date_utc.and_time(chrono::NaiveTime::MIN).and_utc();
+    let date_utc = jiff::civil::Date::strptime("%Y-%m-%d", date).expect("date");
+    let at = date_utc
+        .at(0, 0, 0, 0)
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .unwrap()
+        .timestamp();
     crate::db::upsert_daily_price_points(
         &conn,
         &[crate::db::DailyPricePointUpsert {
@@ -608,9 +612,9 @@ async fn test_price_history_shows_own_prices_always_and_coingecko_only_when_enab
     seed_daily_price("ethereum", "EUR", "2025-01-03", "3100");
     // Held only by someone else on the instance.
     seed_daily_price("bitcoin", "USD", "2025-01-03", "95000");
-    let own_at = chrono::DateTime::parse_from_rfc3339("2025-01-03T12:00:00Z")
-        .expect("instant")
-        .with_timezone(&chrono::Utc);
+    let own_at = "2025-01-03T12:00:00Z"
+        .parse::<jiff::Timestamp>()
+        .expect("instant");
     crate::db::upsert_price_override(
         user_id,
         crate::services::price_overrides::NewPriceOverride {

@@ -16,9 +16,9 @@ use crate::timezone::format_timestamp;
 use crate::timezone::timezone_choices;
 use crate::version;
 use crate::{AuthState, AuthStatus, BannerMessage, BannerState};
-use chrono::{DateTime, Utc};
 use dioxus::logger::tracing;
 use dioxus::prelude::*;
+use jiff::Timestamp;
 
 use super::coingecko_price_control::SYNC_HELP;
 use super::form_helpers::{
@@ -84,8 +84,8 @@ fn update_check_status_text(enabled: bool) -> String {
 }
 
 fn update_time_label(raw: Option<&str>, timezone: UserTimezone, format: DateTimeFormat) -> String {
-    raw.and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-        .map(|value| format_timestamp(&value.with_timezone(&Utc), timezone.into(), format))
+    raw.and_then(|value| value.parse::<Timestamp>().ok())
+        .map(|value| format_timestamp(&value, timezone, format))
         .unwrap_or_else(|| "Not checked yet".to_string())
 }
 
@@ -145,7 +145,7 @@ pub fn Settings(section: Option<String>) -> Element {
             .trim()
             .replace(' ', "_")
             .to_ascii_lowercase();
-        timezone_choices(timezone().into())
+        timezone_choices(timezone())
             .filter(|tz| query.is_empty() || tz.name().to_ascii_lowercase().contains(&query))
             .collect::<Vec<_>>()
     });
@@ -184,7 +184,7 @@ pub fn Settings(section: Option<String>) -> Element {
         Some(Ok(settings)) if !*settings_synced.peek() => {
             let current_language = *settings_state_for_sync.language.peek();
             let current_timezone = *settings_state_for_sync.timezone.peek();
-            let defaults = defaults_for_locale(current_language, current_timezone.into());
+            let defaults = defaults_for_locale(current_language, current_timezone);
             price_fetching_status_seen.set(Some(settings.price_fetching_enabled));
             settings_state_for_sync.apply_user_settings_with_defaults(&settings, &defaults);
             mempool_base_url_input.set(
@@ -261,7 +261,7 @@ pub fn Settings(section: Option<String>) -> Element {
         let auth_snapshot = auth_state.read();
         match &*auth_snapshot {
             AuthStatus::Authenticated(auth) if !settings_fetch_unauthorized => {
-                let tz = timezone().into();
+                let tz = timezone();
                 let format = date_time_format();
                 let created_at = format_timestamp(&auth.user.created_at, tz, format);
                 (
@@ -982,8 +982,8 @@ pub fn Settings(section: Option<String>) -> Element {
                                         "aria-label": "Select timezone",
                                         value: "{timezone.read().name()}",
                                         onchange: move |evt| {
-                                            if let Ok(tz) = evt.value().parse::<chrono_tz::Tz>() {
-                                                apply_timezone(UserTimezone(tz));
+                                            if let Ok(tz) = evt.value().parse::<crate::models::UserTimezone>() {
+                                                apply_timezone(tz);
                                             }
                                         },
                                         option {
@@ -991,7 +991,7 @@ pub fn Settings(section: Option<String>) -> Element {
                                             selected: true,
                                             "{timezone.read().name()}"
                                         }
-                                        for tz in matching_timezones.read().iter().copied().filter(|tz| *tz != timezone().0) {
+                                        for tz in matching_timezones.read().iter().copied().filter(|tz| *tz != timezone()) {
                                             option {
                                                 key: "{tz.name()}",
                                                 value: "{tz.name()}",
@@ -999,11 +999,11 @@ pub fn Settings(section: Option<String>) -> Element {
                                             }
                                         }
                                     }
-                                    if let Some(detected) = browser_timezone().filter(|tz| UserTimezone(*tz) != timezone()) {
+                                    if let Some(detected) = browser_timezone().filter(|tz| *tz != timezone()) {
                                         button {
                                             class: "btn btn-secondary mt-sm",
                                             r#type: "button",
-                                            onclick: move |_| apply_timezone(UserTimezone(detected)),
+                                            onclick: move |_| apply_timezone(detected),
                                             "Use browser timezone ({detected.name()})"
                                         }
                                     }
@@ -1492,7 +1492,18 @@ pub fn Settings(section: Option<String>) -> Element {
                                             ExternalLinkIcon {}
                                         }
                                         if let Some(build_id) = build_id {
-                                            span { class: "muted", " (build {build_id})" }
+                                            span { class: "muted",
+                                                " (build "
+                                                a {
+                                                    href: "https://github.com/BitGarth/bitgarth/commit/{build_id}",
+                                                    target: "_blank",
+                                                    rel: "noopener noreferrer",
+                                                    title: "View commit {build_id} on GitHub (opens in a new tab)",
+                                                    "{build_id}"
+                                                    ExternalLinkIcon {}
+                                                }
+                                                ")"
+                                            }
                                         }
                                     }
                                 }
@@ -1581,7 +1592,6 @@ mod tests {
         SettingsState, default_currency, default_date_time_format, default_number_format,
     };
     #[cfg(feature = "server")]
-    use chrono_tz::Tz;
     #[cfg(feature = "server")]
     use dioxus::prelude::{Element, Router, VirtualDom, rsx, use_context_provider, use_signal};
     #[cfg(feature = "server")]
@@ -1601,7 +1611,7 @@ mod tests {
         let date_time_format = use_signal(|| default_date_time_format(Locale::English));
         let number_format = use_signal(|| default_number_format(Locale::English));
         let currency = use_signal(|| default_currency(Locale::English));
-        let timezone = use_signal(|| UserTimezone::from(Tz::UTC));
+        let timezone = use_signal(|| UserTimezone::UTC);
         let session_duration = use_signal(SessionDuration::default);
         let mempool_base_url = use_signal(|| None);
 

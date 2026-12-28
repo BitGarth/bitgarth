@@ -18,7 +18,11 @@ pub(crate) enum EtherscanError {
     /// Response body could not be deserialized.
     Deserialize { url: String, error: String },
     /// Etherscan API returned status "0" with an error message.
-    ApiError { status: String, message: String },
+    ApiError {
+        http_status: u16,
+        status: String,
+        message: String,
+    },
 }
 
 impl fmt::Display for EtherscanError {
@@ -49,7 +53,9 @@ impl fmt::Display for EtherscanError {
                     sanitize_url_for_logs(url)
                 )
             }
-            EtherscanError::ApiError { status, message } => {
+            EtherscanError::ApiError {
+                status, message, ..
+            } => {
                 write!(f, "Etherscan API error (status={status}): {message}")
             }
         }
@@ -62,9 +68,9 @@ impl EtherscanError {
     pub(crate) fn is_rate_limited(&self) -> bool {
         match self {
             EtherscanError::UpstreamStatus { status, .. } => *status == 429,
-            EtherscanError::ApiError { status, message } => {
-                is_rate_limited_text(status) || is_rate_limited_text(message)
-            }
+            EtherscanError::ApiError {
+                status, message, ..
+            } => is_rate_limited_text(status) || is_rate_limited_text(message),
             _ => false,
         }
     }
@@ -192,6 +198,7 @@ mod tests {
     #[test]
     fn is_rate_limited_api_message() {
         let err = EtherscanError::ApiError {
+            http_status: 200,
             status: "0".to_string(),
             message: "Max rate limit reached".to_string(),
         };

@@ -3,7 +3,6 @@ use crate::models::{
     CurrencyCode, DateTimeFormat, NumberFormat, RawEtherscanBaseUrl, RawMempoolBaseUrl,
     SessionDuration, UserSettings, UserTimezone,
 };
-use chrono_tz::Tz;
 use dioxus::prelude::{Signal, WritableExt};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -91,13 +90,13 @@ pub(crate) fn common_currencies() -> Vec<CurrencyCode> {
         .collect()
 }
 
-pub(crate) fn defaults_for_locale(locale: Locale, timezone: Tz) -> AppDefaults {
+pub(crate) fn defaults_for_locale(locale: Locale, timezone: UserTimezone) -> AppDefaults {
     AppDefaults {
         language: locale,
         date_time_format: default_date_time_format(locale),
         number_format: default_number_format(locale),
         currency: default_currency(locale),
-        timezone: UserTimezone::from(timezone),
+        timezone,
         session_duration: SessionDuration::default(),
         mempool_base_url: None,
         etherscan_base_url: None,
@@ -164,7 +163,7 @@ mod tests {
 
     #[test]
     fn defaults_are_english() {
-        let defaults = defaults_for_locale(Locale::default(), Tz::UTC);
+        let defaults = defaults_for_locale(Locale::default(), UserTimezone::UTC);
         assert_eq!(defaults.language, Locale::English);
         assert_eq!(defaults.date_time_format, DateTimeFormat::MonthDayYear12);
         assert_eq!(defaults.number_format, NumberFormat::DotComma);
@@ -173,7 +172,7 @@ mod tests {
 
     #[test]
     fn resolve_settings_uses_defaults_for_missing_values() {
-        let defaults = defaults_for_locale(Locale::default(), Tz::UTC);
+        let defaults = defaults_for_locale(Locale::default(), UserTimezone::UTC);
         let settings = UserSettings::default();
         let resolved = resolve_settings(&settings, &defaults);
         assert_eq!(resolved.language, Locale::English);
@@ -183,7 +182,7 @@ mod tests {
 
     #[test]
     fn resolve_settings_carries_price_fetching_flag() {
-        let defaults = defaults_for_locale(Locale::default(), Tz::UTC);
+        let defaults = defaults_for_locale(Locale::default(), UserTimezone::UTC);
 
         let settings = UserSettings {
             price_fetching_enabled: true,
@@ -199,7 +198,7 @@ mod tests {
 
     #[test]
     fn resolve_settings_carries_coingecko_key_flag() {
-        let defaults = defaults_for_locale(Locale::default(), Tz::UTC);
+        let defaults = defaults_for_locale(Locale::default(), UserTimezone::UTC);
 
         let settings = UserSettings {
             has_coingecko_api_key: true,

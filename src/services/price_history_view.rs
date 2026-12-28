@@ -1,7 +1,7 @@
 //! Entries shown on the per-user Prices page: saved daily points, the user's
 //! own prices, and gap rows, merged into one dated list and paged.
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{Timestamp, civil::Date};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
@@ -27,21 +27,21 @@ pub(crate) enum PriceSourceFilter {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum PriceHistoryEntry {
     /// CoinGecko's daily price for this UTC date.
-    Daily { date_utc: NaiveDate, price: Decimal },
+    Daily { date_utc: Date, price: Decimal },
     /// A price the user set, at the instant they gave it.
     YourPrice {
-        at: DateTime<Utc>,
+        at: Timestamp,
         price: Decimal,
         note: Option<String>,
     },
     /// Days with no saved price, inclusive.
-    Gap { from: NaiveDate, to: NaiveDate },
+    Gap { from: Date, to: Date },
 }
 
 #[cfg(any(feature = "server", test))]
 pub(crate) struct OwnPrice {
-    pub(crate) at: DateTime<Utc>,
-    pub(crate) local_date: NaiveDate,
+    pub(crate) at: Timestamp,
+    pub(crate) local_date: Date,
     pub(crate) price: Decimal,
     pub(crate) note: Option<String>,
 }
@@ -51,9 +51,9 @@ pub(crate) struct OwnPrice {
 /// data, so they are never shown when it isn't.
 #[cfg(any(feature = "server", test))]
 pub(crate) struct DailyInView {
-    pub(crate) points: Vec<(DateTime<Utc>, Decimal)>,
-    pub(crate) from: NaiveDate,
-    pub(crate) to: NaiveDate,
+    pub(crate) points: Vec<(Timestamp, Decimal)>,
+    pub(crate) from: Date,
+    pub(crate) to: Date,
 }
 
 #[cfg(any(feature = "server", test))]
@@ -74,18 +74,18 @@ pub(crate) struct PriceHistoryPage {
 pub(crate) fn build_price_history_page(
     daily: Option<DailyInView>,
     own: Vec<OwnPrice>,
-    today_utc: NaiveDate,
+    today_utc: Date,
     sort: PriceHistorySort,
     page: usize,
 ) -> PriceHistoryPage {
-    let mut keyed: Vec<(DateTime<Utc>, PriceHistoryEntry)> = Vec::new();
+    let mut keyed: Vec<(Timestamp, PriceHistoryEntry)> = Vec::new();
     // Each covered day with its latest entry instant; a gap after that day sorts
     // right behind it, even when an own price's UTC instant falls on a later date.
-    let mut covered: Vec<(NaiveDate, DateTime<Utc>)> = Vec::new();
+    let mut covered: Vec<(Date, Timestamp)> = Vec::new();
 
     let window = daily.as_ref().map(|daily| (daily.from, daily.to));
     for (at, price) in daily.map(|daily| daily.points).unwrap_or_default() {
-        let date_utc = at.date_naive();
+        let date_utc = crate::timestamps::utc_date(at);
         covered.push((date_utc, at));
         keyed.push((at, PriceHistoryEntry::Daily { date_utc, price }));
     }
@@ -107,11 +107,21 @@ pub(crate) fn build_price_history_page(
         covered.dedup_by_key(|(date, _)| *date);
         for pair in covered.windows(2) {
             if let [(before, key), (after, _)] = pair {
-                push_gap(&mut keyed, *key, before.succ_opt(), after.pred_opt());
+                push_gap(
+                    &mut keyed,
+                    *key,
+                    before.tomorrow().ok(),
+                    after.yesterday().ok(),
+                );
             }
         }
-        if let (Some((last, key)), Some(yesterday)) = (covered.last(), today_utc.pred_opt()) {
-            push_gap(&mut keyed, *key, last.succ_opt(), Some(yesterday.min(to)));
+        if let (Some((last, key)), Some(yesterday)) = (covered.last(), today_utc.yesterday().ok()) {
+            push_gap(
+                &mut keyed,
+                *key,
+                last.tomorrow().ok(),
+                Some(yesterday.min(to)),
+            );
         }
     }
 
@@ -139,10 +149,10 @@ pub(crate) fn build_price_history_page(
 
 #[cfg(any(feature = "server", test))]
 fn push_gap(
-    keyed: &mut Vec<(DateTime<Utc>, PriceHistoryEntry)>,
-    key: DateTime<Utc>,
-    from: Option<NaiveDate>,
-    to: Option<NaiveDate>,
+    keyed: &mut Vec<(Timestamp, PriceHistoryEntry)>,
+    key: Timestamp,
+    from: Option<Date>,
+    to: Option<Date>,
 ) {
     // Pushed after every entry, so the stable sort keeps it behind an equal key.
     if let (Some(from), Some(to)) = (from, to)
@@ -157,19 +167,22 @@ mod tests {
     use super::*;
     use std::str::FromStr;
 
-    fn d(raw: &str) -> NaiveDate {
-        NaiveDate::parse_from_str(raw, "%Y-%m-%d").expect("date")
+    fn d(raw: &str) -> Date {
+        Date::strptime("%Y-%m-%d", raw).expect("date")
     }
 
-    fn midnight_utc(date: NaiveDate) -> DateTime<Utc> {
-        date.and_time(chrono::NaiveTime::MIN).and_utc()
+    fn midnight_utc(date: Date) -> Timestamp {
+        date.at(0, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp()
     }
 
     fn p(raw: &str) -> Decimal {
         Decimal::from_str(raw).expect("decimal")
     }
 
-    fn daily(dates: &[&str]) -> Vec<(DateTime<Utc>, Decimal)> {
+    fn daily(dates: &[&str]) -> Vec<(Timestamp, Decimal)> {
         dates
             .iter()
             .map(|date| (midnight_utc(d(date)), p("1")))
@@ -177,7 +190,7 @@ mod tests {
     }
 
     /// Daily points in view from the start of 2026 up to `to`.
-    fn shared(points: Vec<(DateTime<Utc>, Decimal)>, to: &str) -> Option<DailyInView> {
+    fn shared(points: Vec<(Timestamp, Decimal)>, to: &str) -> Option<DailyInView> {
         Some(DailyInView {
             points,
             from: d("2026-01-01"),
@@ -190,7 +203,7 @@ mod tests {
             .iter()
             .map(|entry| match entry {
                 PriceHistoryEntry::Daily { date_utc, .. } => format!("D{date_utc}"),
-                PriceHistoryEntry::YourPrice { at, .. } => format!("Y{at}"),
+                PriceHistoryEntry::YourPrice { at, .. } => format!("Y{}", at.strftime("%F %T UTC")),
                 PriceHistoryEntry::Gap { from, to } => format!("G{from}..{to}"),
             })
             .collect()
@@ -247,9 +260,9 @@ mod tests {
 
     #[test]
     fn own_price_covers_its_local_date_and_sorts_by_utc_instant() {
-        let at = DateTime::parse_from_rfc3339("2026-11-02T04:00:00Z")
-            .expect("instant")
-            .with_timezone(&Utc);
+        let at = "2026-11-02T04:00:00Z"
+            .parse::<Timestamp>()
+            .expect("instant");
         let page = build_price_history_page(
             shared(daily(&["2026-10-31", "2026-11-02"]), "2026-11-02"),
             vec![OwnPrice {
@@ -272,9 +285,9 @@ mod tests {
     #[test]
     fn gap_after_own_price_sorts_behind_it_when_its_utc_date_is_later() {
         // 2026-11-03 20:00 in Los Angeles is 2026-11-04 04:00 UTC.
-        let at = DateTime::parse_from_rfc3339("2026-11-04T04:00:00Z")
-            .expect("instant")
-            .with_timezone(&Utc);
+        let at = "2026-11-04T04:00:00Z"
+            .parse::<Timestamp>()
+            .expect("instant");
         let own = || {
             vec![OwnPrice {
                 at,
@@ -354,7 +367,7 @@ mod tests {
     fn pages_count_gaps_and_stay_stable() {
         // 60 consecutive days, then a gap, then one more day: 62 entries.
         let mut dates = (0..60)
-            .map(|offset| d("2026-01-01") + chrono::Days::new(offset))
+            .map(|offset| d("2026-01-01") + jiff::Span::new().days(offset))
             .collect::<Vec<_>>();
         dates.push(d("2026-03-10"));
         let rows = dates

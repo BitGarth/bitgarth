@@ -9,8 +9,8 @@ use crate::models::{
     MempoolBaseUrl, NumberFormat, RawEtherscanApiKey, RawEtherscanBaseUrl, RawMempoolBaseUrl,
     SessionDuration, SimpleApiKey, UserId, UserSettings, UserTimezone,
 };
-use chrono::Utc;
 use dioxus::logger::tracing;
+use jiff::Timestamp;
 
 const SETTINGS_ROW_ID: &str = "settings";
 
@@ -100,7 +100,7 @@ pub(crate) fn save_currency(user_id: UserId, currency: CurrencyCode) -> Result<(
 
 /// Save the timezone setting
 pub(crate) fn save_timezone(user_id: UserId, timezone: UserTimezone) -> Result<(), DbError> {
-    upsert_setting(user_id, "timezone", &timezone.name())
+    upsert_setting(user_id, "timezone", timezone.name())
 }
 
 /// Save the session duration setting
@@ -207,7 +207,7 @@ fn upsert_optional_setting_in(
     column: &str,
     value: Option<&str>,
 ) -> Result<(), DbError> {
-    let now = Utc::now().to_rfc3339();
+    let now = crate::timestamps::rfc3339(Timestamp::now());
     let sql = format!(
         "INSERT INTO settings (settings_id, {column}, updated_at) VALUES (?1, ?2, ?3) \
          ON CONFLICT(settings_id) DO UPDATE SET {column} = excluded.{column}, updated_at = excluded.updated_at"
@@ -273,7 +273,7 @@ fn parse_currency(value: Option<&str>) -> Option<CurrencyCode> {
 fn parse_timezone(value: Option<&str>) -> Option<UserTimezone> {
     match value {
         Some(value) => match value.parse() {
-            Ok(tz) => Some(UserTimezone(tz)),
+            Ok(tz) => Some(tz),
             Err(_) => {
                 tracing::warn!("settings: ignoring unknown timezone");
                 None

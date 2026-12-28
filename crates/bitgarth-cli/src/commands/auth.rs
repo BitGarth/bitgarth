@@ -1,4 +1,4 @@
-use chrono::Utc;
+use jiff::Timestamp;
 use serde_json::json;
 use url::Url;
 
@@ -184,11 +184,13 @@ fn login(
     ));
     ui::hint(&format!(
         "Waiting for approval until {}…",
-        expires_at.with_timezone(&chrono::Local).format("%H:%M")
+        expires_at
+            .to_zoned(jiff::tz::TimeZone::system())
+            .strftime("%H:%M")
     ));
 
     let remote_user_id = loop {
-        if Utc::now() >= expires_at {
+        if Timestamp::now() >= expires_at {
             return Err(CliError::Failed(
                 "the pairing request expired before it was approved; run the command again"
                     .to_owned(),
@@ -197,7 +199,9 @@ fn login(
         match client.claim_pairing(&started.pairing_id, &client_key, permission) {
             Ok(PairingClaim::Active { remote_user_id }) => break remote_user_id,
             Ok(PairingClaim::Pending { retry_after }) => {
-                let remaining = (expires_at - Utc::now()).to_std().unwrap_or_default();
+                let remaining = (expires_at - Timestamp::now())
+                    .try_into()
+                    .unwrap_or_default();
                 std::thread::sleep(retry_after.min(remaining));
             }
             Err(error) if error.status() == Some(403) => {

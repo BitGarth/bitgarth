@@ -42,6 +42,7 @@ pub(crate) struct EtherscanClient {
 }
 
 struct EtherscanHttpResponse {
+    http_status: u16,
     body: String,
     url: String,
 }
@@ -313,7 +314,7 @@ impl EtherscanClient {
             result: String,
         }
 
-        let http_response = self.perform_get(&url)?;
+        let http_response = self.perform_get("eth_blockNumber", &url)?;
 
         let parsed: BlockNumberResponse =
             serde_json::from_str(&http_response.body).map_err(|e| EtherscanError::Deserialize {
@@ -323,6 +324,7 @@ impl EtherscanClient {
 
         if parsed.status.as_deref() == Some("0") {
             return Err(EtherscanError::ApiError {
+                http_status: http_response.http_status,
                 status: parsed.status.unwrap_or_else(|| "0".to_string()),
                 message: resolve_api_error_message(parsed.message.as_deref(), &parsed.result),
             });
@@ -341,7 +343,7 @@ impl EtherscanClient {
     ) -> Result<ApiConfirmedBalance, EtherscanError> {
         let query = EtherscanBalanceQuery::new(address);
         let url = query.request_url_with_api_key(&self.base_url, self.chain_id, &self.api_key)?;
-        let http_response = self.perform_get(&url)?;
+        let http_response = self.perform_get("balance", &url)?;
         let response: RawEtherscanResponse =
             serde_json::from_str(&http_response.body).map_err(|e| EtherscanError::Deserialize {
                 url: http_response.url.clone(),
@@ -350,6 +352,7 @@ impl EtherscanClient {
 
         let result_message = extract_raw_result_message(&response.result)?;
         check_api_status(
+            http_response.http_status,
             &response.status,
             &response.message,
             result_message.as_deref(),
@@ -465,7 +468,11 @@ impl EtherscanClient {
         Ok(tx_count_estimate_from_page_len(txs.items.len()))
     }
 
-    fn perform_get(&self, url: &str) -> Result<EtherscanHttpResponse, EtherscanError> {
+    fn perform_get(
+        &self,
+        operation: &'static str,
+        url: &str,
+    ) -> Result<EtherscanHttpResponse, EtherscanError> {
         let delay = reserve_request_delay(
             &mut NEXT_REQUEST_BY_KEY
                 .lock()
@@ -475,10 +482,18 @@ impl EtherscanClient {
         );
         std::thread::sleep(delay);
         self.increment_total_api_calls();
+        let started = std::time::Instant::now();
         let response = self.client.get(url).send().map_err(|error| {
             let error = error.without_url();
             let failure =
                 TransportFailure::from_reqwest_error(TransportFailureStage::SendFailed, &error);
+            dioxus::logger::tracing::debug!(
+                provider = "etherscan",
+                operation,
+                failure_kind = failure.kind_label(),
+                duration_ms = started.elapsed().as_millis(),
+                "provider request failed"
+            );
             EtherscanError::Http {
                 url: url.to_string(),
                 error: failure.persistence_message(),
@@ -487,6 +502,13 @@ impl EtherscanClient {
         let response_url = response.url().to_string();
 
         let status = response.status();
+        dioxus::logger::tracing::debug!(
+            provider = "etherscan",
+            operation,
+            http_status = status.as_u16(),
+            duration_ms = started.elapsed().as_millis(),
+            "provider response"
+        );
         let body = response.text().map_err(|error| {
             let failure = TransportFailure::new(
                 TransportFailureStage::ResponseBodyReadFailed,
@@ -509,6 +531,7 @@ impl EtherscanClient {
         }
 
         Ok(EtherscanHttpResponse {
+            http_status: status.as_u16(),
             body,
             url: response_url,
         })
@@ -529,7 +552,7 @@ impl EtherscanClient {
     {
         let url = query.request_url_with_api_key(&self.base_url, self.chain_id, &self.api_key)?;
         let request = query.request_metadata(&self.base_url, self.chain_id)?;
-        let http_response = self.perform_get(&url)?;
+        let http_response = self.perform_get(query.action, &url)?;
         let response: RawEtherscanResponse =
             serde_json::from_str(&http_response.body).map_err(|e| EtherscanError::Deserialize {
                 url: http_response.url.clone(),
@@ -538,13 +561,18 @@ impl EtherscanClient {
 
         let result_message = extract_raw_result_message(&response.result)?;
         check_api_status(
+            http_response.http_status,
             &response.status,
             &response.message,
             result_message.as_deref(),
         )?;
 
-        let items =
-            extract_raw_result_items::<T>(&response.result, &response.message, &http_response.url)?;
+        let items = extract_raw_result_items::<T>(
+            http_response.http_status,
+            &response.result,
+            &response.message,
+            &http_response.url,
+        )?;
         Ok(EtherscanFetchedPage { request, items })
     }
 }
@@ -602,6 +630,7 @@ fn response_body_snippet(body: &str) -> String {
 }
 
 fn check_api_status(
+    http_status: u16,
     status: &str,
     message: &str,
     result_message: Option<&str>,
@@ -612,6 +641,7 @@ fn check_api_status(
         && !is_no_transactions_message(api_message)
     {
         return Err(EtherscanError::ApiError {
+            http_status,
             status: status.to_string(),
             message: api_message.to_string(),
         });
@@ -641,6 +671,7 @@ fn extract_raw_result_string(result: &RawValue, url: &str) -> Result<String, Eth
 }
 
 fn extract_raw_result_items<T>(
+    http_status: u16,
     result: &RawValue,
     message: &str,
     url: &str,
@@ -654,6 +685,7 @@ where
             return Ok(Vec::new());
         }
         return Err(EtherscanError::ApiError {
+            http_status,
             status: "0".to_string(),
             message: message.to_string(),
         });
@@ -669,6 +701,7 @@ where
             return Ok(Vec::new());
         }
         return Err(EtherscanError::ApiError {
+            http_status,
             status: "0".to_string(),
             message: result_message,
         });
@@ -775,6 +808,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(response.status, "1");
         let items = extract_raw_result_items::<EtherscanNormalTx>(
+            200,
             &response.result,
             &response.message,
             "https://api.etherscan.io/v2/api",
@@ -813,6 +847,7 @@ mod tests {
             .map_err(|e| format!("{e}"))
             .unwrap_or_else(|e| panic!("{e}"));
         let items = extract_raw_result_items::<EtherscanInternalTx>(
+            200,
             &response.result,
             &response.message,
             "https://api.etherscan.io/v2/api",
@@ -835,6 +870,7 @@ mod tests {
             .map_err(|e| format!("{e}"))
             .unwrap_or_else(|e| panic!("{e}"));
         let items = extract_raw_result_items::<EtherscanNormalTx>(
+            200,
             &response.result,
             &response.message,
             "https://api.etherscan.io/v2/api",
@@ -842,7 +878,7 @@ mod tests {
         .map_err(|e| format!("{e}"))
         .unwrap_or_else(|e| panic!("{e}"));
         assert!(items.is_empty());
-        assert!(check_api_status(&response.status, &response.message, None).is_ok());
+        assert!(check_api_status(200, &response.status, &response.message, None).is_ok());
     }
 
     #[test]
@@ -857,6 +893,7 @@ mod tests {
             .map_err(|e| format!("{e}"))
             .unwrap_or_else(|e| panic!("{e}"));
         let items = extract_raw_result_items::<EtherscanNormalTx>(
+            200,
             &response.result,
             &response.message,
             "https://api.etherscan.io/v2/api",
@@ -882,6 +919,7 @@ mod tests {
         let result_message =
             extract_raw_result_message(&response.result).expect("result message extraction");
         let status_result = check_api_status(
+            200,
             &response.status,
             &response.message,
             result_message.as_deref(),
@@ -889,6 +927,7 @@ mod tests {
         assert!(status_result.is_err());
 
         let extract_result = extract_raw_result_items::<EtherscanNormalTx>(
+            200,
             &response.result,
             &response.message,
             "https://api.etherscan.io/v2/api",
@@ -903,7 +942,7 @@ mod tests {
 
     #[test]
     fn check_api_status_error() {
-        let result = check_api_status("0", "NOTOK", Some("upstream message"));
+        let result = check_api_status(200, "0", "NOTOK", Some("upstream message"));
         assert!(result.is_err());
     }
 

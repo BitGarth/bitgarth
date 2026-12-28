@@ -19,8 +19,8 @@ use crate::wallets::{
     SyncedAssetId, TransactionSortDirection, WalletAccountHistoryResponse, WalletAccountId,
 };
 use crate::{AuthState, BannerState, Route};
-use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use dioxus::prelude::*;
+use jiff::{Timestamp, civil::Date};
 
 pub(super) fn status_label(status: ChainTransactionStatus) -> &'static str {
     status.as_db_value()
@@ -234,7 +234,7 @@ pub(super) fn all_balances_provisional(
 }
 
 pub(super) fn format_balance_date(date_str: &str, format: DateTimeFormat) -> String {
-    NaiveDate::parse_from_str(date_str, "%Y-%m-%d")
+    Date::strptime("%Y-%m-%d", date_str)
         .map(|date| format_date_for_display(date, format))
         .unwrap_or_else(|_| date_str.to_string())
 }
@@ -301,7 +301,7 @@ pub(super) fn format_balance_reliability_display(
 pub(super) fn manual_sync_outcome_message(
     completion: &crate::components::wallets::SyncRunCompletion,
     history_paused: bool,
-    timezone: chrono_tz::Tz,
+    timezone: crate::models::UserTimezone,
     date_format: DateTimeFormat,
 ) -> String {
     if completion.failed {
@@ -328,26 +328,30 @@ pub(super) fn manual_sync_outcome_message(
 
 /// Time of day for a card that already sits under its date header.
 pub(super) fn format_transaction_time(
-    occurred_at: &DateTime<Utc>,
-    tz: chrono_tz::Tz,
+    occurred_at: &Timestamp,
+    tz: crate::models::UserTimezone,
     date_format: DateTimeFormat,
 ) -> String {
     let pattern = match date_format {
         DateTimeFormat::MonthDayYear12 => "%-I:%M %p %Z",
         DateTimeFormat::YearMonthDay24 | DateTimeFormat::DayMonthYear24 => "%H:%M %Z",
     };
-    occurred_at.with_timezone(&tz).format(pattern).to_string()
+    occurred_at
+        .to_zoned(tz.zone())
+        .strftime(pattern)
+        .to_string()
 }
 
 pub(super) fn format_transaction_group_date(
     occurred_at: &str,
-    tz: chrono_tz::Tz,
+    tz: crate::models::UserTimezone,
     date_format: DateTimeFormat,
 ) -> String {
-    DateTime::parse_from_rfc3339(occurred_at)
+    occurred_at
+        .parse::<Timestamp>()
         .map(|parsed| {
-            let local = parsed.with_timezone(&tz);
-            format_date_for_display(local.date_naive(), date_format)
+            let local = parsed.to_zoned(tz.zone());
+            format_date_for_display(local.date(), date_format)
         })
         .unwrap_or_else(|_| "Unknown Date".to_string())
 }
@@ -430,18 +434,16 @@ pub(super) fn transaction_date_filter_bounds(
             to_date: None,
         },
         DateRangeSelection::Range(range) => TransactionDateFilterBounds {
-            from_date: Some(
+            from_date: Some(crate::timestamps::rfc3339(
                 local_report_date_to_utc_boundary(
                     range.from(),
                     timezone,
                     DateBoundaryKind::StartOfDay,
-                )
-                .to_rfc3339(),
-            ),
-            to_date: Some(
-                local_report_date_to_utc_boundary(range.to(), timezone, DateBoundaryKind::EndOfDay)
-                    .to_rfc3339(),
-            ),
+                ),
+            )),
+            to_date: Some(crate::timestamps::rfc3339(
+                local_report_date_to_utc_boundary(range.to(), timezone, DateBoundaryKind::EndOfDay),
+            )),
         },
     }
 }
@@ -476,13 +478,12 @@ pub(super) fn build_transaction_filters_query(
     serde_json::to_string(&raw).ok()
 }
 
-pub(super) fn local_today_in_timezone(now_utc: DateTime<Utc>, timezone: UserTimezone) -> NaiveDate {
-    let tz: chrono_tz::Tz = timezone.into();
-    now_utc.with_timezone(&tz).date_naive()
+pub(super) fn local_today_in_timezone(now_utc: Timestamp, timezone: UserTimezone) -> Date {
+    now_utc.to_zoned(timezone.zone()).date()
 }
 
-pub(super) fn current_year_to_date_range(today: NaiveDate) -> Option<LocalReportDateRange> {
-    LocalReportDateRange::new(NaiveDate::from_ymd_opt(today.year(), 1, 1)?, today).ok()
+pub(super) fn current_year_to_date_range(today: Date) -> Option<LocalReportDateRange> {
+    LocalReportDateRange::new(Date::new(today.year(), 1, 1).ok()?, today).ok()
 }
 
 pub(super) fn dispatch_date_range_filter_event(
@@ -613,10 +614,10 @@ pub(super) struct ManualAssertionFormState {
 }
 
 impl ManualAssertionFormState {
-    pub(super) fn for_add(selection: DateRangeSelection, today: NaiveDate) -> Self {
+    pub(super) fn for_add(selection: DateRangeSelection, today: Date) -> Self {
         let asserted_on = match selection {
-            DateRangeSelection::Empty => today.format("%Y-%m-%d").to_string(),
-            DateRangeSelection::Range(range) => range.to().format("%Y-%m-%d").to_string(),
+            DateRangeSelection::Empty => today.strftime("%Y-%m-%d").to_string(),
+            DateRangeSelection::Range(range) => range.to().strftime("%Y-%m-%d").to_string(),
         };
         Self {
             mode: ManualAssertionFormMode::Add,
@@ -642,7 +643,7 @@ mod tests {
     use crate::backend::AccountBalanceStateView;
     use crate::report_dates::LocalReportDateRange;
     use crate::wallets::ManualAssetPrecisionStatus;
-    use chrono::{NaiveDate, TimeZone};
+    use jiff::civil::Date;
 
     #[test]
     fn fiat_amount_rounds_rather_than_truncates() {
@@ -685,8 +686,8 @@ mod tests {
 
     #[test]
     fn transaction_time_follows_the_clock_of_the_date_format() {
-        let at = Utc.with_ymd_and_hms(2025, 9, 22, 14, 5, 0).unwrap();
-        let berlin: chrono_tz::Tz = "Europe/Berlin".parse().unwrap();
+        let at = "2025-09-22T14:05:00Z".parse::<Timestamp>().unwrap();
+        let berlin: crate::models::UserTimezone = "Europe/Berlin".parse().unwrap();
         assert_eq!(
             format_transaction_time(&at, berlin, DateTimeFormat::MonthDayYear12),
             "4:05 PM CEST"
@@ -698,20 +699,20 @@ mod tests {
     }
 
     fn timezone(name: &str) -> UserTimezone {
-        UserTimezone(name.parse().expect("valid timezone"))
+        name.parse().expect("valid timezone")
     }
 
-    fn date(year: i32, month: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(year, month, day).expect("valid date")
+    fn date(year: i16, month: i8, day: i8) -> Date {
+        Date::new(year, month, day).expect("valid date")
     }
 
     fn range(
-        start_year: i32,
-        start_month: u32,
-        start_day: u32,
-        end_year: i32,
-        end_month: u32,
-        end_day: u32,
+        start_year: i16,
+        start_month: i8,
+        start_day: i8,
+        end_year: i16,
+        end_month: i8,
+        end_day: i8,
     ) -> DateRangeSelection {
         DateRangeSelection::Range(
             LocalReportDateRange::new(
@@ -1046,7 +1047,7 @@ mod tests {
             manual_sync_outcome_message(
                 &completion,
                 false,
-                chrono_tz::UTC,
+                crate::models::UserTimezone::UTC,
                 DateTimeFormat::MonthDayYear12
             ),
             "Already up to date (checked Jul 11, 2026 5:51 PM UTC)"
@@ -1068,7 +1069,7 @@ mod tests {
             manual_sync_outcome_message(
                 &completion,
                 true,
-                chrono_tz::UTC,
+                crate::models::UserTimezone::UTC,
                 DateTimeFormat::MonthDayYear12
             ),
             "Balance refreshed (Jul 11, 2026 5:51 PM UTC)"
@@ -1090,7 +1091,7 @@ mod tests {
             manual_sync_outcome_message(
                 &completion,
                 false,
-                chrono_tz::UTC,
+                crate::models::UserTimezone::UTC,
                 DateTimeFormat::MonthDayYear12
             ),
             "Synced 44 addresses — 12 new transactions"

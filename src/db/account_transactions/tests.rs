@@ -32,12 +32,12 @@ use crate::wallets::{
     BtcAddress, Label, RawBtcAddress, TransactionSortDirection, WALLET_LABEL_MAX_LENGTH,
 };
 use crate::wallets::{DigitalAssetAccountId, Network, SyncedAssetId, TransactionFilters};
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{Timestamp, civil::Date};
 #[cfg(feature = "server")]
 use rusqlite::params;
 use ulid::Ulid;
 
-fn dt(s: &str) -> DateTime<Utc> {
+fn dt(s: &str) -> Timestamp {
     parse_datetime(s).expect("valid test datetime")
 }
 
@@ -175,7 +175,7 @@ fn seed_eth_ledger_row(
 #[cfg(feature = "server")]
 fn seed_btc_partial_backfill_fixture(
     user_id: UserId,
-) -> (DigitalAssetAccountId, DateTime<Utc>, DateTime<Utc>) {
+) -> (DigitalAssetAccountId, Timestamp, Timestamp) {
     let transaction_time = dt("2026-01-10T12:00:00Z");
     let sync_started = dt("2026-01-20T09:00:00Z");
     let sync_completed = dt("2026-01-20T10:00:00Z");
@@ -943,7 +943,7 @@ fn load_account_transactions_pages_uses_address_success_date_when_completed_acco
     assert_eq!(
         persisted_row,
         (
-            Some(address_completed.to_rfc3339()),
+            Some(crate::timestamps::rfc3339(address_completed)),
             Some("success".to_string())
         )
     );
@@ -1364,7 +1364,7 @@ fn wallet_report_balance_state_from_native_maps_unknown() {
 
 #[test]
 fn wallet_consistent_sync_date_uses_earliest_local_date_when_all_accounts_synced() {
-    let timezone = UserTimezone("Europe/Amsterdam".parse().expect("valid timezone"));
+    let timezone = "Europe/Amsterdam".parse().expect("valid timezone");
     let sync_dates = vec![
         Some(dt("2026-03-30T22:30:00Z")),
         Some(dt("2026-03-29T12:00:00Z")),
@@ -1375,13 +1375,13 @@ fn wallet_consistent_sync_date_uses_earliest_local_date_when_all_accounts_synced
 
     assert_eq!(
         result,
-        Some(NaiveDate::from_ymd_opt(2026, 3, 29).expect("valid date"))
+        Some(Date::new(2026, 3, 29).expect("valid date"))
     );
 }
 
 #[test]
 fn wallet_consistent_sync_date_returns_none_when_any_account_never_synced() {
-    let timezone = UserTimezone("Europe/Amsterdam".parse().expect("valid timezone"));
+    let timezone = "Europe/Amsterdam".parse().expect("valid timezone");
     let sync_dates = vec![Some(dt("2026-03-30T22:30:00Z")), None];
 
     let result = wallet_report::wallet_consistent_sync_date(&sync_dates, timezone);
@@ -1392,8 +1392,8 @@ fn wallet_consistent_sync_date_returns_none_when_any_account_never_synced() {
 #[test]
 fn resolve_wallet_report_range_uses_defaults_when_query_params_absent() {
     let defaults = LocalReportDateRange::new(
-        NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date"),
-        NaiveDate::from_ymd_opt(2026, 3, 29).expect("valid date"),
+        Date::new(2026, 1, 1).expect("valid date"),
+        Date::new(2026, 3, 29).expect("valid date"),
     )
     .expect("default range should validate");
 
@@ -1406,15 +1406,15 @@ fn resolve_wallet_report_range_uses_defaults_when_query_params_absent() {
 #[test]
 fn resolve_wallet_report_range_rejects_inverted_query_dates() {
     let defaults = LocalReportDateRange::new(
-        NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date"),
-        NaiveDate::from_ymd_opt(2026, 3, 29).expect("valid date"),
+        Date::new(2026, 1, 1).expect("valid date"),
+        Date::new(2026, 3, 29).expect("valid date"),
     )
     .expect("default range should validate");
 
     let result = wallet_report::resolve_wallet_report_range(
         defaults,
-        Some(NaiveDate::from_ymd_opt(2026, 4, 1).expect("valid date")),
-        Some(NaiveDate::from_ymd_opt(2026, 3, 1).expect("valid date")),
+        Some(Date::new(2026, 4, 1).expect("valid date")),
+        Some(Date::new(2026, 3, 1).expect("valid date")),
     );
 
     assert!(matches!(
@@ -1427,19 +1427,19 @@ fn resolve_wallet_report_range_rejects_inverted_query_dates() {
 
 #[test]
 fn resolve_wallet_report_default_range_clamps_stale_sync_date_to_year_start() {
-    let today = NaiveDate::from_ymd_opt(2026, 3, 30).expect("valid date");
+    let today = Date::new(2026, 3, 30).expect("valid date");
 
     let result = wallet_report::resolve_wallet_report_default_range(
         today,
-        Some(NaiveDate::from_ymd_opt(2025, 12, 31).expect("valid date")),
+        Some(Date::new(2025, 12, 31).expect("valid date")),
     )
     .expect("default range should validate");
 
     assert_eq!(
         result,
         LocalReportDateRange::new(
-            NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date"),
-            NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date"),
+            Date::new(2026, 1, 1).expect("valid date"),
+            Date::new(2026, 1, 1).expect("valid date"),
         )
         .expect("expected range should validate")
     );

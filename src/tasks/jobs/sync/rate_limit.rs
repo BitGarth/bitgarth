@@ -4,8 +4,8 @@ use super::{
 };
 use crate::models::UserId;
 use crate::transactions::SyncIntegrationId;
-use chrono::{DateTime, Utc};
 use dioxus::logger::tracing;
+use jiff::Timestamp;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -95,6 +95,7 @@ pub(super) fn record_rate_limit(
     user_id: UserId,
     integration: &str,
     now: Instant,
+    http_status: Option<u16>,
     retry_after: Option<Duration>,
 ) {
     let scope = RateLimitScopeKey::new(user_id, integration);
@@ -107,6 +108,14 @@ pub(super) fn record_rate_limit(
                 _ => 1,
             };
             let backoff = rate_limit_backoff_for_scope(&scope, consecutive_hits, retry_after);
+            if let Some(provider) = SyncIntegrationId::from_db_value(integration) {
+                let delay_source = if retry_after == Some(backoff) {
+                    "retry_after"
+                } else {
+                    "fallback"
+                };
+                tracing::warn!(target: "wallet_sync", %user_id, provider=provider.as_db_value(), http_status, delay_source, delay_ms=backoff.as_millis(), "provider cooldown");
+            }
             guard.insert(
                 scope,
                 RateLimitState {
@@ -213,16 +222,16 @@ pub(super) fn retry_after_utc_for_integration(
     user_id: UserId,
     integration_db_value: &str,
     now_instant: Instant,
-    now_utc: DateTime<Utc>,
-) -> Option<DateTime<Utc>> {
+    now_utc: Timestamp,
+) -> Option<Timestamp> {
     let scope = RateLimitScopeKey::new(user_id, integration_db_value);
     match global_rate_limiter().lock() {
         Ok(guard) => guard.get(&scope).and_then(|state| {
             if now_instant < state.blocked_until {
                 let duration = state.blocked_until.saturating_duration_since(now_instant);
-                chrono::Duration::from_std(duration)
+                jiff::SignedDuration::try_from(duration)
                     .ok()
-                    .and_then(|d| now_utc.checked_add_signed(d))
+                    .and_then(|d| now_utc.checked_add(d).ok())
             } else {
                 None
             }
@@ -345,7 +354,7 @@ mod db_tests {
             let integrations =
                 HashSet::from([SyncIntegrationId::Mempool, SyncIntegrationId::Etherscan]);
 
-            record_rate_limit(user_id, LABEL_MEMPOOL, now, None);
+            record_rate_limit(user_id, LABEL_MEMPOOL, now, Some(429), None);
 
             assert_eq!(
                 blocked_integrations_for_user(user_id, now, &integrations),

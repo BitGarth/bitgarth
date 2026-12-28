@@ -2,7 +2,7 @@ use crate::db::{SyncTransactionInputRecord, SyncTransactionOutputRecord, SyncTra
 use crate::integrations::mempool::{MempoolAddressTransaction, MempoolTransactionStatus};
 use crate::tasks::jobs::sync::UserTransactionMonitorError;
 use crate::transactions::{ChainTransactionStatus, TrackedAddress, TxHash};
-use chrono::{DateTime, TimeZone, Utc};
+use jiff::Timestamp;
 
 fn map_status(raw: &MempoolTransactionStatus) -> ChainTransactionStatus {
     if raw.confirmed {
@@ -24,10 +24,10 @@ fn parse_optional_address(
 
 fn parse_block_time(
     raw_block_time: Option<i64>,
-) -> Result<Option<DateTime<Utc>>, UserTransactionMonitorError> {
+) -> Result<Option<Timestamp>, UserTransactionMonitorError> {
     raw_block_time
         .map(|seconds| {
-            Utc.timestamp_opt(seconds, 0).single().ok_or_else(|| {
+            Timestamp::from_second(seconds).ok().ok_or_else(|| {
                 UserTransactionMonitorError::Parse(format!("invalid block timestamp: {seconds}"))
             })
         })

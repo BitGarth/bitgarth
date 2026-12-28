@@ -9,8 +9,8 @@ use crate::models::UserId;
 use crate::sync_control::{
     SyncControlMode, SyncControlModeOverrideGuard, set_sync_control_mode_override_for_tests,
 };
-use chrono::{Duration, Utc};
 use dioxus::fullstack::StatusCode;
+use jiff::{SignedDuration as Duration, Timestamp};
 use rusqlite::{OpenFlags, params};
 use serde_json::{Value, json};
 use std::str::FromStr;
@@ -140,7 +140,7 @@ fn mark_address_sync_recent_success(
     address_id: &str,
 ) {
     let connection = open_test_user_db(server, user_id);
-    let timestamp = (Utc::now() - Duration::seconds(30)).to_rfc3339();
+    let timestamp = crate::timestamps::rfc3339(Timestamp::now() - Duration::from_secs(30));
     connection
         .execute(
             "INSERT INTO transaction_sync_state

@@ -256,7 +256,7 @@ pub(super) fn TransactionsTableSection(
                 {
                     let settings_state = use_context::<SettingsState>();
     let _user_currency = (settings_state.currency)();
-                    let tz = (settings_state.timezone)().0;
+                    let tz = (settings_state.timezone)();
                     let date_fmt = (settings_state.date_time_format)();
 
                     rsx! {
@@ -303,8 +303,8 @@ pub(super) fn TransactionsTableSection(
                                         );
                                         let tx_hash_display =
                                             truncate_reference_with_lengths(&tx_hash, 8, 6);
-                                        let timestamp_display = chrono::DateTime::parse_from_rfc3339(&row.occurred_at)
-                                            .map(|parsed| format_timestamp(&parsed.with_timezone(&chrono::Utc), tz, date_fmt))
+                                        let timestamp_display = row.occurred_at.parse::<jiff::Timestamp>()
+                                            .map(|parsed| format_timestamp(&parsed, tz, date_fmt))
                                             .unwrap_or_else(|_| row.occurred_at.clone());
 
                                         rsx! {
@@ -381,7 +381,7 @@ pub(super) fn TransactionsTableSection(
                         let mut current_date = String::new();
                         let settings_state = use_context::<SettingsState>();
     let _user_currency = (settings_state.currency)();
-                        let tz = (settings_state.timezone)().0;
+                        let tz = (settings_state.timezone)();
                         let date_fmt = (settings_state.date_time_format)();
 
                         rsx! {
@@ -462,11 +462,13 @@ pub(super) fn TransactionCardRow(
     let fiat = transaction_fiat_display(&row, fiat_currency, number_format);
     let status = row.status;
 
-    let tz = (settings_state.timezone)().0;
+    let tz = (settings_state.timezone)();
     let date_fmt = (settings_state.date_time_format)();
     // Cards sit under a date header, so they only need the time of day.
-    let timestamp_display = chrono::DateTime::parse_from_rfc3339(&row.occurred_at)
-        .map(|parsed| format_transaction_time(&parsed.with_timezone(&chrono::Utc), tz, date_fmt))
+    let timestamp_display = row
+        .occurred_at
+        .parse::<jiff::Timestamp>()
+        .map(|parsed| format_transaction_time(&parsed, tz, date_fmt))
         .unwrap_or_else(|_| row.occurred_at.clone());
 
     rsx! {

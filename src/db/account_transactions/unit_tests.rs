@@ -3,16 +3,16 @@ use super::ledger_rebuild;
 use super::types::*;
 use super::wallet_report;
 use crate::amounts::UnsignedAmount;
-use crate::models::{UserTimezone, parse_datetime};
+use crate::models::parse_datetime;
 use crate::report_dates::LocalReportDateRange;
 use crate::transactions::{
     AccountTransactionDirection, ApiConfirmedBalance, ChainTransactionStatus,
 };
 use crate::wallets::DigitalAssetAddressId;
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{Timestamp, civil::Date};
 use ulid::Ulid;
 
-fn dt(s: &str) -> DateTime<Utc> {
+fn dt(s: &str) -> Timestamp {
     parse_datetime(s).expect("valid test datetime")
 }
 
@@ -1175,7 +1175,7 @@ fn wallet_report_balance_state_from_native_maps_unknown() {
 
 #[test]
 fn wallet_consistent_sync_date_uses_earliest_local_date_when_all_accounts_synced() {
-    let timezone = UserTimezone("Europe/Amsterdam".parse().expect("valid timezone"));
+    let timezone = "Europe/Amsterdam".parse().expect("valid timezone");
     let sync_dates = vec![
         Some(dt("2026-03-30T22:30:00Z")),
         Some(dt("2026-03-29T12:00:00Z")),
@@ -1184,15 +1184,12 @@ fn wallet_consistent_sync_date_uses_earliest_local_date_when_all_accounts_synced
 
     let result = wallet_report::wallet_consistent_sync_date(&sync_dates, timezone);
 
-    assert_eq!(
-        result,
-        Some(NaiveDate::from_ymd_opt(2026, 3, 29).expect("valid date"))
-    );
+    assert_eq!(result, Some(Date::new(2026, 3, 29).expect("valid date")));
 }
 
 #[test]
 fn wallet_consistent_sync_date_returns_none_when_any_account_never_synced() {
-    let timezone = UserTimezone("Europe/Amsterdam".parse().expect("valid timezone"));
+    let timezone = "Europe/Amsterdam".parse().expect("valid timezone");
     let sync_dates = vec![Some(dt("2026-03-30T22:30:00Z")), None];
 
     let result = wallet_report::wallet_consistent_sync_date(&sync_dates, timezone);
@@ -1203,8 +1200,8 @@ fn wallet_consistent_sync_date_returns_none_when_any_account_never_synced() {
 #[test]
 fn resolve_wallet_report_range_uses_defaults_when_query_params_absent() {
     let defaults = LocalReportDateRange::new(
-        NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date"),
-        NaiveDate::from_ymd_opt(2026, 3, 29).expect("valid date"),
+        Date::new(2026, 1, 1).expect("valid date"),
+        Date::new(2026, 3, 29).expect("valid date"),
     )
     .expect("default range should validate");
 
@@ -1217,56 +1214,53 @@ fn resolve_wallet_report_range_uses_defaults_when_query_params_absent() {
 #[test]
 fn resolve_wallet_report_range_plan_exposes_requested_and_default_ranges() {
     let sync_dates = vec![Some(dt("2026-03-30T22:30:00Z"))];
-    let timezone = UserTimezone("Europe/Amsterdam".parse().expect("valid timezone"));
+    let timezone = "Europe/Amsterdam".parse().expect("valid timezone");
 
     let plan = wallet_report::resolve_wallet_report_range_plan(
-        NaiveDate::from_ymd_opt(2026, 7, 3).expect("valid date"),
+        Date::new(2026, 7, 3).expect("valid date"),
         &sync_dates,
         timezone,
-        Some(NaiveDate::from_ymd_opt(2025, 1, 1).expect("valid date")),
-        Some(NaiveDate::from_ymd_opt(2026, 7, 3).expect("valid date")),
+        Some(Date::new(2025, 1, 1).expect("valid date")),
+        Some(Date::new(2026, 7, 3).expect("valid date")),
     )
     .expect("range plan should resolve");
 
     assert_eq!(
         plan.requested_range.from(),
-        NaiveDate::from_ymd_opt(2025, 1, 1).expect("valid date")
+        Date::new(2025, 1, 1).expect("valid date")
     );
     assert_eq!(
         plan.requested_range.to(),
-        NaiveDate::from_ymd_opt(2026, 7, 3).expect("valid date")
+        Date::new(2026, 7, 3).expect("valid date")
     );
     assert_eq!(
         plan.default_range.from(),
-        NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date")
+        Date::new(2026, 1, 1).expect("valid date")
     );
     assert_eq!(
         plan.default_range.to(),
-        NaiveDate::from_ymd_opt(2026, 3, 31).expect("valid date")
+        Date::new(2026, 3, 31).expect("valid date")
     );
 }
 
 #[test]
 fn resolve_holdings_report_default_range_uses_current_year_to_date_when_no_native_accounts() {
-    let timezone = UserTimezone("Europe/Amsterdam".parse().expect("valid timezone"));
-    let today = NaiveDate::from_ymd_opt(2026, 7, 4).expect("valid date");
+    let timezone = "Europe/Amsterdam".parse().expect("valid timezone");
+    let today = Date::new(2026, 7, 4).expect("valid date");
 
     let result = wallet_report::resolve_holdings_report_default_range(today, &[], timezone)
         .expect("default range should validate");
 
     assert_eq!(
         result,
-        LocalReportDateRange::new(
-            NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date"),
-            today,
-        )
-        .expect("expected range should validate")
+        LocalReportDateRange::new(Date::new(2026, 1, 1).expect("valid date"), today,)
+            .expect("expected range should validate")
     );
 }
 
 #[test]
 fn resolve_holdings_report_default_range_uses_earliest_local_sync_date_when_all_accounts_synced() {
-    let timezone = UserTimezone("Europe/Amsterdam".parse().expect("valid timezone"));
+    let timezone = "Europe/Amsterdam".parse().expect("valid timezone");
     let sync_dates = vec![
         Some(dt("2026-04-15T08:00:00Z")),
         Some(dt("2026-03-29T22:30:00Z")),
@@ -1274,7 +1268,7 @@ fn resolve_holdings_report_default_range_uses_earliest_local_sync_date_when_all_
     ];
 
     let result = wallet_report::resolve_holdings_report_default_range(
-        NaiveDate::from_ymd_opt(2026, 7, 4).expect("valid date"),
+        Date::new(2026, 7, 4).expect("valid date"),
         &sync_dates,
         timezone,
     )
@@ -1283,8 +1277,8 @@ fn resolve_holdings_report_default_range_uses_earliest_local_sync_date_when_all_
     assert_eq!(
         result,
         LocalReportDateRange::new(
-            NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date"),
-            NaiveDate::from_ymd_opt(2026, 3, 30).expect("valid date"),
+            Date::new(2026, 1, 1).expect("valid date"),
+            Date::new(2026, 3, 30).expect("valid date"),
         )
         .expect("expected range should validate")
     );
@@ -1292,8 +1286,8 @@ fn resolve_holdings_report_default_range_uses_earliest_local_sync_date_when_all_
 
 #[test]
 fn resolve_holdings_report_default_range_uses_today_when_any_account_never_synced() {
-    let timezone = UserTimezone("Europe/Amsterdam".parse().expect("valid timezone"));
-    let today = NaiveDate::from_ymd_opt(2026, 7, 4).expect("valid date");
+    let timezone = "Europe/Amsterdam".parse().expect("valid timezone");
+    let today = Date::new(2026, 7, 4).expect("valid date");
     let sync_dates = vec![Some(dt("2026-04-15T08:00:00Z")), None];
 
     let result = wallet_report::resolve_holdings_report_default_range(today, &sync_dates, timezone)
@@ -1301,21 +1295,18 @@ fn resolve_holdings_report_default_range_uses_today_when_any_account_never_synce
 
     assert_eq!(
         result,
-        LocalReportDateRange::new(
-            NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date"),
-            today,
-        )
-        .expect("expected range should validate")
+        LocalReportDateRange::new(Date::new(2026, 1, 1).expect("valid date"), today,)
+            .expect("expected range should validate")
     );
 }
 
 #[test]
 fn resolve_holdings_report_default_range_clamps_stale_sync_date_to_year_start() {
-    let timezone = UserTimezone("Europe/Amsterdam".parse().expect("valid timezone"));
+    let timezone = "Europe/Amsterdam".parse().expect("valid timezone");
     let sync_dates = vec![Some(dt("2025-12-31T12:00:00Z"))];
 
     let result = wallet_report::resolve_holdings_report_default_range(
-        NaiveDate::from_ymd_opt(2026, 7, 4).expect("valid date"),
+        Date::new(2026, 7, 4).expect("valid date"),
         &sync_dates,
         timezone,
     )
@@ -1324,8 +1315,8 @@ fn resolve_holdings_report_default_range_clamps_stale_sync_date_to_year_start() 
     assert_eq!(
         result,
         LocalReportDateRange::new(
-            NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date"),
-            NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date"),
+            Date::new(2026, 1, 1).expect("valid date"),
+            Date::new(2026, 1, 1).expect("valid date"),
         )
         .expect("expected range should validate")
     );
@@ -1334,15 +1325,15 @@ fn resolve_holdings_report_default_range_clamps_stale_sync_date_to_year_start() 
 #[test]
 fn resolve_wallet_report_range_rejects_inverted_query_dates() {
     let defaults = LocalReportDateRange::new(
-        NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date"),
-        NaiveDate::from_ymd_opt(2026, 3, 29).expect("valid date"),
+        Date::new(2026, 1, 1).expect("valid date"),
+        Date::new(2026, 3, 29).expect("valid date"),
     )
     .expect("default range should validate");
 
     let result = wallet_report::resolve_wallet_report_range(
         defaults,
-        Some(NaiveDate::from_ymd_opt(2026, 4, 1).expect("valid date")),
-        Some(NaiveDate::from_ymd_opt(2026, 3, 1).expect("valid date")),
+        Some(Date::new(2026, 4, 1).expect("valid date")),
+        Some(Date::new(2026, 3, 1).expect("valid date")),
     );
 
     assert!(matches!(
@@ -1355,19 +1346,19 @@ fn resolve_wallet_report_range_rejects_inverted_query_dates() {
 
 #[test]
 fn resolve_wallet_report_default_range_clamps_stale_sync_date_to_year_start() {
-    let today = NaiveDate::from_ymd_opt(2026, 3, 30).expect("valid date");
+    let today = Date::new(2026, 3, 30).expect("valid date");
 
     let result = wallet_report::resolve_wallet_report_default_range(
         today,
-        Some(NaiveDate::from_ymd_opt(2025, 12, 31).expect("valid date")),
+        Some(Date::new(2025, 12, 31).expect("valid date")),
     )
     .expect("default range should validate");
 
     assert_eq!(
         result,
         LocalReportDateRange::new(
-            NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date"),
-            NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date"),
+            Date::new(2026, 1, 1).expect("valid date"),
+            Date::new(2026, 1, 1).expect("valid date"),
         )
         .expect("expected range should validate")
     );

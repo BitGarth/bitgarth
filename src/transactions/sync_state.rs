@@ -8,7 +8,7 @@
 
 use super::types::*;
 use crate::wallets::DigitalAssetAccountId;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// Consecutive per-address failures after which the sync planner stops rapid
@@ -55,7 +55,7 @@ pub(crate) struct AggregateSyncSnapshot {
     pub addresses_total: AddressCount,
     pub addresses_synced: AddressCount,
     pub addresses_failed: AddressCount,
-    pub last_completed_at: Option<DateTime<Utc>>,
+    pub last_completed_at: Option<Timestamp>,
     pub last_result: Option<AggregateSyncResult>,
     pub last_error: Option<SyncErrorMessage>,
     pub new_tx_count: TransactionCount,
@@ -110,8 +110,8 @@ pub(crate) enum AccountAddressSyncStatus {
 }
 
 pub(crate) fn derive_account_address_sync_status(
-    last_started_at: Option<DateTime<Utc>>,
-    last_completed_at: Option<DateTime<Utc>>,
+    last_started_at: Option<Timestamp>,
+    last_completed_at: Option<Timestamp>,
     last_result: Option<TransactionSyncResult>,
     has_mempool_backfill_cursor: bool,
     has_etherscan_backfill_end_block: bool,
@@ -236,8 +236,8 @@ impl EtherscanHistoryStatus {
 pub(crate) struct AccountIntegrationSyncSnapshot {
     pub integration_id: SyncIntegrationId,
     pub is_active: bool,
-    pub last_started_at: Option<DateTime<Utc>>,
-    pub last_completed_at: Option<DateTime<Utc>>,
+    pub last_started_at: Option<Timestamp>,
+    pub last_completed_at: Option<Timestamp>,
     pub last_result: Option<AggregateSyncResult>,
     pub last_error: Option<SyncErrorMessage>,
     pub backfill_progress: Option<AccountBackfillProgress>,
@@ -255,8 +255,8 @@ pub(crate) struct AccountSyncSnapshot {
     pub addresses_failed: AddressCount,
     pub addresses_in_progress: AddressCount,
     pub max_consecutive_failures: ConsecutiveFailureCount,
-    pub last_success_at: Option<DateTime<Utc>>,
-    pub last_completed_at: Option<DateTime<Utc>>,
+    pub last_success_at: Option<Timestamp>,
+    pub last_completed_at: Option<Timestamp>,
     pub last_result: Option<AccountSyncResult>,
     pub last_error: Option<SyncErrorMessage>,
     pub backfill_progress: Option<AccountBackfillProgress>,
@@ -453,7 +453,7 @@ mod tests {
     #[test]
     fn derive_account_sync_result_does_not_trust_integration_success_before_all_addresses_sync() {
         let now = "2026-03-14T12:00:00Z"
-            .parse::<DateTime<Utc>>()
+            .parse::<Timestamp>()
             .expect("valid timestamp");
         let mut snapshot = make_account_sync_snapshot(35, 5, 0, 0);
         snapshot
@@ -478,7 +478,7 @@ mod tests {
     #[test]
     fn derive_account_sync_result_does_not_trust_integration_success_over_address_failure() {
         let now = "2026-03-14T12:00:00Z"
-            .parse::<DateTime<Utc>>()
+            .parse::<Timestamp>()
             .expect("valid timestamp");
         let mut snapshot = make_account_sync_snapshot(0, 39, 1, 0);
         snapshot
@@ -503,7 +503,7 @@ mod tests {
     #[test]
     fn derive_account_sync_result_trusts_all_successful_addresses_over_stale_integration_partial() {
         let now = "2026-03-14T12:00:00Z"
-            .parse::<DateTime<Utc>>()
+            .parse::<Timestamp>()
             .expect("valid timestamp");
         let mut snapshot = make_account_sync_snapshot(0, 40, 0, 0);
         snapshot
@@ -556,7 +556,7 @@ mod tests {
     #[test]
     fn derive_account_sync_result_from_integration_states_is_order_independent() {
         let now = "2026-03-14T12:00:00Z"
-            .parse::<DateTime<Utc>>()
+            .parse::<Timestamp>()
             .expect("valid timestamp");
         let success = AccountIntegrationSyncSnapshot {
             integration_id: SyncIntegrationId::Mempool,
@@ -608,7 +608,7 @@ mod tests {
     #[test]
     fn derive_account_address_sync_status_syncing_when_started_without_completion() {
         let started_at = "2026-03-14T12:00:00Z"
-            .parse::<DateTime<Utc>>()
+            .parse::<Timestamp>()
             .expect("valid timestamp");
         assert_eq!(
             derive_account_address_sync_status(
@@ -625,10 +625,10 @@ mod tests {
     #[test]
     fn derive_account_address_sync_status_syncing_when_started_after_completion() {
         let started_at = "2026-03-14T12:01:00Z"
-            .parse::<DateTime<Utc>>()
+            .parse::<Timestamp>()
             .expect("valid timestamp");
         let completed_at = "2026-03-14T12:00:00Z"
-            .parse::<DateTime<Utc>>()
+            .parse::<Timestamp>()
             .expect("valid timestamp");
         assert_eq!(
             derive_account_address_sync_status(
@@ -645,10 +645,10 @@ mod tests {
     #[test]
     fn derive_account_address_sync_status_syncing_when_mempool_backfill_cursor_exists() {
         let started_at = "2026-03-14T12:00:00Z"
-            .parse::<DateTime<Utc>>()
+            .parse::<Timestamp>()
             .expect("valid timestamp");
         let completed_at = "2026-03-14T12:00:00Z"
-            .parse::<DateTime<Utc>>()
+            .parse::<Timestamp>()
             .expect("valid timestamp");
         assert_eq!(
             derive_account_address_sync_status(
@@ -665,10 +665,10 @@ mod tests {
     #[test]
     fn derive_account_address_sync_status_syncing_when_etherscan_backfill_block_exists() {
         let started_at = "2026-03-14T12:00:00Z"
-            .parse::<DateTime<Utc>>()
+            .parse::<Timestamp>()
             .expect("valid timestamp");
         let completed_at = "2026-03-14T12:00:00Z"
-            .parse::<DateTime<Utc>>()
+            .parse::<Timestamp>()
             .expect("valid timestamp");
         assert_eq!(
             derive_account_address_sync_status(
@@ -685,7 +685,7 @@ mod tests {
     #[test]
     fn derive_account_address_sync_status_synced_when_completed_success() {
         let completed_at = "2026-03-14T12:00:00Z"
-            .parse::<DateTime<Utc>>()
+            .parse::<Timestamp>()
             .expect("valid timestamp");
         assert_eq!(
             derive_account_address_sync_status(
@@ -702,7 +702,7 @@ mod tests {
     #[test]
     fn derive_account_address_sync_status_failed_when_completed_failure() {
         let completed_at = "2026-03-14T12:00:00Z"
-            .parse::<DateTime<Utc>>()
+            .parse::<Timestamp>()
             .expect("valid timestamp");
         assert_eq!(
             derive_account_address_sync_status(

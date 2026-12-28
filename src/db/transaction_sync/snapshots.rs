@@ -11,7 +11,7 @@ use crate::transactions::{
     compute_aggregate_sync_result, derive_account_sync_result,
 };
 use crate::wallets::DigitalAssetAccountId;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::params;
 use std::collections::HashMap;
 
@@ -41,7 +41,7 @@ fn parse_optional_etherscan_history_status_rank(
 }
 
 pub(super) struct AccountIntegrationSyncSnapshotFallback {
-    last_completed_at: Option<DateTime<Utc>>,
+    last_completed_at: Option<Timestamp>,
     last_result: Option<AccountSyncResult>,
     last_error: Option<SyncErrorMessage>,
     backfill_progress: Option<AccountBackfillProgress>,
@@ -487,8 +487,8 @@ pub(crate) fn load_aggregate_sync_snapshot(
         let mut failure_count: u32 = 0;
         let mut total_new_tx = TransactionCount::zero();
         let mut total_updated_tx = TransactionCount::zero();
-        let mut max_completed_at: Option<DateTime<Utc>> = None;
-        let mut latest_failure_with_error: Option<(DateTime<Utc>, SyncErrorMessage)> = None;
+        let mut max_completed_at: Option<Timestamp> = None;
+        let mut latest_failure_with_error: Option<(Timestamp, SyncErrorMessage)> = None;
         let mut latest_failure_without_time_error: Option<SyncErrorMessage> = None;
 
         for row_result in rows {

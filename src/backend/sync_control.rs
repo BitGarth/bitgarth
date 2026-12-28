@@ -89,7 +89,7 @@ async fn run_manual_sync_control_blocking(
     })
     .await
     .map_err(|_| internal_error("run_manual_sync_control_join"))?
-    .map_err(|_| internal_error("run_manual_sync_control"))
+    .map_err(|_| SyncControlError::internal())
 }
 
 #[cfg(feature = "server")]
@@ -143,7 +143,7 @@ fn require_active_native_account_for_sync(
     user_id: UserId,
     native_account_id: crate::wallets::DigitalAssetAccountId,
 ) -> Result<(), SyncControlError> {
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let entitlements = crate::payments::entitlements::load_feature_entitlements(user_id, now)
         .map_err(|_| internal_error("load_feature_entitlements"))?;
     let eligible = crate::db::account_limits::native_account_sync_eligible_for_user(
@@ -190,7 +190,7 @@ fn map_sync_control_address(address: &crate::db::SyncAddress) -> SyncControlAddr
         network: address.network,
         full_address: address.address.as_str().to_string(),
         truncated_address: truncate_address(address.address.as_str()),
-        last_sync_at: address.last_completed_at.map(|dt| dt.to_rfc3339()),
+        last_sync_at: address.last_completed_at.map(crate::timestamps::rfc3339),
         last_result: address.last_result.map(|r| r.as_db_value().to_string()),
         backfill_active,
         backfill_cursor_display,

@@ -4,7 +4,7 @@ use crate::db::user_db::with_user_db_mut;
 use crate::models::UserId;
 use crate::transactions::TxHash;
 use crate::wallets::Network;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use std::str::FromStr;
 
@@ -27,7 +27,7 @@ pub(crate) struct InsertRawMempoolTransactionVersionRequest {
     pub(crate) txid: TxHash,
     pub(crate) payload_hash_sha256_hex: PayloadSha256Hex,
     pub(crate) payload_bytes: ExactPayloadBytes,
-    pub(crate) first_observed_at: DateTime<Utc>,
+    pub(crate) first_observed_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +43,7 @@ pub(crate) struct RecordRawMempoolTransactionObservationRequest {
     pub(crate) raw_observation_set_id: RawObservationSetId,
     pub(crate) raw_mempool_transaction_version_id: RawMempoolTransactionVersionId,
     pub(crate) page_item_index: i64,
-    pub(crate) observed_at: DateTime<Utc>,
+    pub(crate) observed_at: Timestamp,
 }
 
 #[cfg(all(test, feature = "db-tests"))]
@@ -113,7 +113,7 @@ struct LegacyMempoolHeadRepairCandidate {
     network: Network,
     txid: TxHash,
     payload_bytes: ExactPayloadBytes,
-    observed_at: DateTime<Utc>,
+    observed_at: Timestamp,
     current_head_raw_version_id: RawMempoolTransactionVersionId,
 }
 
@@ -249,9 +249,9 @@ pub(crate) fn repair_legacy_mempool_head_rebuild_contract(
                 candidate.txid.as_str(),
                 payload_hash_sha256_hex.as_str(),
                 candidate.payload_bytes.as_slice(),
-                candidate.observed_at.to_rfc3339(),
+                crate::timestamps::rfc3339(candidate.observed_at),
                 candidate.current_head_raw_version_id.to_string(),
-                candidate.observed_at.to_rfc3339(),
+                crate::timestamps::rfc3339(candidate.observed_at),
             ],
         )
         .map_err(|err| {
@@ -365,9 +365,9 @@ pub(crate) fn insert_raw_mempool_tx_version(
                     request.txid.as_str(),
                     request.payload_hash_sha256_hex.as_str(),
                     request.payload_bytes.as_slice(),
-                    request.first_observed_at.to_rfc3339(),
+                    crate::timestamps::rfc3339(request.first_observed_at),
                     current_head.map(|head| head.raw_version_id.to_string()),
-                    request.first_observed_at.to_rfc3339(),
+                    crate::timestamps::rfc3339(request.first_observed_at),
                 ],
             )
             .map_err(|err| {
@@ -401,8 +401,8 @@ pub(crate) fn record_raw_mempool_tx_observation_tx(
             request.raw_observation_set_id.to_string(),
             request.raw_mempool_transaction_version_id.to_string(),
             request.page_item_index,
-            request.observed_at.to_rfc3339(),
-            request.observed_at.to_rfc3339(),
+            crate::timestamps::rfc3339(request.observed_at),
+            crate::timestamps::rfc3339(request.observed_at),
         ],
     )
     .map_err(|err| DbError::from_rusqlite_error("Failed to insert raw mempool transaction observation", err))?;

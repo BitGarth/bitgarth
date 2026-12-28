@@ -14,7 +14,7 @@ use crate::db::raw_ingestion::{
 use crate::db::transaction_sync::reconcile_account_transactions_conn;
 use crate::models::UserId;
 use crate::wallets::{DigitalAssetAccountId, Network, SyncedAssetId};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -63,9 +63,9 @@ fn truncate_repair_error(error: &str) -> String {
 fn register_user_data_repair_conn(
     conn: &rusqlite::Connection,
     repair_key: &str,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
-    let now_raw = now.to_rfc3339();
+    let now_raw = crate::timestamps::rfc3339(now);
     conn.execute(
         "INSERT OR IGNORE INTO user_data_repairs
              (repair_key, status, last_attempted_at, completed_at, last_error, created_at, updated_at)
@@ -104,9 +104,9 @@ pub(crate) fn load_user_data_repair_status(
 fn mark_user_data_repair_completed_conn(
     conn: &rusqlite::Connection,
     repair_key: &str,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
-    let now_raw = now.to_rfc3339();
+    let now_raw = crate::timestamps::rfc3339(now);
     let rows = conn
         .execute(
             "UPDATE user_data_repairs
@@ -134,10 +134,10 @@ fn mark_user_data_repair_completed_conn(
 fn record_user_data_repair_failure_conn(
     conn: &rusqlite::Connection,
     repair_key: &str,
-    now: DateTime<Utc>,
+    now: Timestamp,
     error: &str,
 ) -> Result<(), DbError> {
-    let now_raw = now.to_rfc3339();
+    let now_raw = crate::timestamps::rfc3339(now);
     let truncated = truncate_repair_error(error);
     let rows = conn
         .execute(
@@ -167,7 +167,7 @@ fn record_user_data_repair_failure_conn(
 pub(crate) fn record_user_data_repair_failure(
     user_id: UserId,
     repair_key: &str,
-    now: DateTime<Utc>,
+    now: Timestamp,
     error: &str,
 ) -> Result<(), DbError> {
     super::user_db::with_user_db_mut(user_id, |conn| {
@@ -255,7 +255,7 @@ pub(crate) fn bitcoin_history_repair_owns_account(
 
 pub(crate) fn complete_bitcoin_history_full_resync_if_satisfied(
     user_id: UserId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<bool, DbError> {
     match load_user_data_repair_status(user_id, BITCOIN_HISTORY_FULL_RESYNC_REPAIR)? {
         Some(UserDataRepairStatus::Completed) => return Ok(true),
@@ -331,7 +331,7 @@ fn load_native_account_ids_conn(
 
 pub(crate) fn run_pending_user_data_repairs_conn(
     conn: &mut rusqlite::Connection,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     run_registered_user_data_repair_conn(
         conn,
@@ -378,8 +378,8 @@ fn elapsed_millis(started_at: Instant) -> u64 {
 fn run_registered_user_data_repair_conn(
     conn: &mut rusqlite::Connection,
     repair_key: &str,
-    now: DateTime<Utc>,
-    repair: fn(&mut rusqlite::Connection, DateTime<Utc>) -> Result<(), DbError>,
+    now: Timestamp,
+    repair: fn(&mut rusqlite::Connection, Timestamp) -> Result<(), DbError>,
 ) -> Result<(), DbError> {
     register_user_data_repair_conn(conn, repair_key, now)?;
     if load_user_data_repair_status_conn(conn, repair_key)? == Some(UserDataRepairStatus::Completed)
@@ -415,7 +415,7 @@ fn run_registered_user_data_repair_conn(
 
 fn repair_btc_ledger_value_excludes_fee_conn(
     conn: &mut rusqlite::Connection,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     for account_id in load_bitcoin_account_ids_conn(conn)? {
         rebuild_account_transaction_ledger_conn(conn, account_id, now)?;
@@ -425,7 +425,7 @@ fn repair_btc_ledger_value_excludes_fee_conn(
 
 fn repair_native_ledger_balance_delta_conn(
     conn: &mut rusqlite::Connection,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     for account_id in load_native_account_ids_conn(conn)? {
         rebuild_account_transaction_ledger_conn(conn, account_id, now)?;
@@ -435,7 +435,7 @@ fn repair_native_ledger_balance_delta_conn(
 
 fn repair_failed_transaction_accounting_conn(
     conn: &mut rusqlite::Connection,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     // Do not expose parser, amount, address, or SQLite trigger details through repair logs.
     let repair_error = |_| DbError::new("Failed to repair stored transaction accounting");
@@ -615,9 +615,9 @@ fn repair_failed_transaction_accounting_conn(
 }
 
 fn head_is_newer(
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
     raw_version_id: &str,
-    current_created_at: DateTime<Utc>,
+    current_created_at: Timestamp,
     current_raw_version_id: &str,
 ) -> bool {
     created_at > current_created_at
@@ -626,7 +626,7 @@ fn head_is_newer(
 
 fn repair_etherscan_provider_transfer_keys_conn(
     conn: &mut rusqlite::Connection,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
     let normal_heads = load_all_current_raw_etherscan_normal_transaction_heads_conn(conn)?;
     let internal_heads = load_all_current_raw_etherscan_internal_transaction_heads_conn(conn)?;
@@ -696,7 +696,7 @@ fn repair_etherscan_provider_transfer_keys_conn(
                          JOIN digital_asset_accounts a ON a.id = da.account_id
                          WHERE a.asset_id = 'ethereum' AND a.network = ?1
                      )",
-                    params![network.as_str(), now.to_rfc3339()],
+                    params![network.as_str(), crate::timestamps::rfc3339(now)],
                 )
                 .map_err(|err| {
                     DbError::new(format!("Failed to reset Etherscan refetch state: {err}"))
@@ -826,10 +826,10 @@ mod tests {
     use crate::wallets::{
         BtcAddress, Label, Network, RawBtcAddress, SyncedAssetId, WALLET_LABEL_MAX_LENGTH,
     };
-    use chrono::{DateTime, Duration, Utc};
+    use jiff::{SignedDuration as Duration, Timestamp};
     use rusqlite::params;
 
-    fn dt(s: &str) -> DateTime<Utc> {
+    fn dt(s: &str) -> Timestamp {
         parse_datetime(s).expect("valid test datetime")
     }
 
@@ -900,7 +900,7 @@ mod tests {
         tx_hash: &str,
         trace_id: &str,
         payload_bytes: Vec<u8>,
-        created_at: DateTime<Utc>,
+        created_at: Timestamp,
     ) {
         conn.execute(
             "INSERT INTO raw_etherscan_internal_transaction_versions
@@ -921,7 +921,7 @@ mod tests {
                 trace_id,
                 "a".repeat(64),
                 payload_bytes,
-                created_at.to_rfc3339(),
+                crate::timestamps::rfc3339(created_at),
             ],
         )
         .expect("internal raw head should insert");
@@ -934,7 +934,7 @@ mod tests {
         tx_hash: &str,
         to: &str,
         value: &str,
-        created_at: DateTime<Utc>,
+        created_at: Timestamp,
     ) {
         conn.execute(
             "INSERT INTO raw_etherscan_normal_transaction_versions
@@ -954,7 +954,7 @@ mod tests {
                 tx_hash,
                 "b".repeat(64),
                 raw_normal_payload(tx_hash, to, value),
-                created_at.to_rfc3339(),
+                crate::timestamps::rfc3339(created_at),
             ],
         )
         .expect("normal raw head should insert");
@@ -1019,7 +1019,7 @@ mod tests {
 
     fn failing_user_data_repair_conn(
         _conn: &mut rusqlite::Connection,
-        _now: DateTime<Utc>,
+        _now: Timestamp,
     ) -> Result<(), DbError> {
         Err(DbError::new("synthetic repair failure"))
     }
@@ -1061,7 +1061,7 @@ mod tests {
         source: &str,
         network: Network,
         address: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) {
         let hash = "78".repeat(32);
         seed_normal_head(conn, source, network, &hash, address, "33", now);
@@ -1085,7 +1085,7 @@ mod tests {
             [&hash],
         )
         .unwrap();
-        conn.execute("UPDATE account_transaction_ledger SET status = 'failed', occurred_at = ?1, balance_delta_lo = 999, closing_balance_lo = 999 WHERE tx_hash = ?2", params![now.to_rfc3339(), hash]).unwrap();
+        conn.execute("UPDATE account_transaction_ledger SET status = 'failed', occurred_at = ?1, balance_delta_lo = 999, closing_balance_lo = 999 WHERE tx_hash = ?2", params![crate::timestamps::rfc3339(now), hash]).unwrap();
         reset_accounting_repair(conn);
     }
 
@@ -1121,21 +1121,21 @@ mod tests {
                 let hash = "78".repeat(32);
                 let mut failed: serde_json::Value = serde_json::from_slice(&raw_internal_payload(&hash, "1", &address.checksummed(), "11")).unwrap();
                 failed["isError"] = "1".into();
-                seed_internal_head(conn, &source, network, &hash, "1", serde_json::to_vec(&failed).unwrap(), now + Duration::seconds(1));
+                seed_internal_head(conn, &source, network, &hash, "1", serde_json::to_vec(&failed).unwrap(), now + Duration::from_secs(1));
                 // An older competing version must not restore the reverted value.
                 let competing_source = source_connection_id(conn, competitor.address_id);
-                seed_internal_head(conn, &competing_source, network, &hash, "1", raw_internal_payload(&hash, "1", &address.checksummed(), "888"), now - Duration::seconds(1));
-                conn.execute("INSERT INTO chain_transactions (id, asset_id, network, tx_hash, status, created_at, updated_at) VALUES ('unrelated', 'ethereum', ?1, ?2, 'confirmed', ?3, ?3)", params![network.as_str(), "89".repeat(32), now.to_rfc3339()]).unwrap();
+                seed_internal_head(conn, &competing_source, network, &hash, "1", raw_internal_payload(&hash, "1", &address.checksummed(), "888"), now - Duration::from_secs(1));
+                conn.execute("INSERT INTO chain_transactions (id, asset_id, network, tx_hash, status, created_at, updated_at) VALUES ('unrelated', 'ethereum', ?1, ?2, 'confirmed', ?3, ?3)", params![network.as_str(), "89".repeat(32), crate::timestamps::rfc3339(now)]).unwrap();
                 let raw_before = accounting_snapshot(conn, &["raw_etherscan_normal_transaction_versions", "raw_etherscan_internal_transaction_versions"]);
-                run_pending_user_data_repairs_conn(conn, now + Duration::days(1))?;
+                run_pending_user_data_repairs_conn(conn, now + Duration::from_hours(24))?;
                 let row: (String, i64, i64, String, String) = conn.query_row("SELECT status, value_amount_lo, closing_balance_lo, occurred_at, (SELECT updated_at FROM chain_transactions WHERE tx_hash = ?1) FROM account_transaction_ledger WHERE tx_hash = ?1", [&hash], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))).unwrap();
-                assert_eq!(row, ("confirmed".into(), 33, 33, dt("2023-11-14T22:13:20Z").to_rfc3339(), now.to_rfc3339()));
+                assert_eq!(row, ("confirmed".into(), 33, 33, crate::timestamps::rfc3339(dt("2023-11-14T22:13:20Z")), crate::timestamps::rfc3339(now)));
                 assert_eq!(conn.query_row("SELECT COUNT(*) FROM chain_transactions WHERE id = 'unrelated'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
                 assert_eq!(raw_before, accounting_snapshot(conn, &["raw_etherscan_normal_transaction_versions", "raw_etherscan_internal_transaction_versions"]));
                 assert_eq!(load_user_data_repair_status_conn(conn, "failed_transaction_accounting_v1")?, Some(UserDataRepairStatus::Completed));
                 let tables = ["chain_transactions", "account_transfers", "account_transaction_ledger", "user_data_repairs", "wallets", "digital_asset_accounts"];
                 let first = accounting_snapshot(conn, &tables);
-                run_pending_user_data_repairs_conn(conn, now + Duration::days(2))?;
+                run_pending_user_data_repairs_conn(conn, now + Duration::from_hours(48))?;
                 assert_eq!(first, accounting_snapshot(conn, &tables));
                 Ok::<(), DbError>(())
             }).unwrap();
@@ -1204,7 +1204,7 @@ mod tests {
                 conn.execute_batch("DROP TRIGGER IF EXISTS fail_replay").unwrap();
                 conn.execute("DELETE FROM raw_etherscan_normal_transaction_versions", []).unwrap();
                 seed_normal_head(conn, &source, Network::Mainnet, &"78".repeat(32), &address.checksummed(), "33", now);
-                run_pending_user_data_repairs_conn(conn, now + Duration::days(1))?;
+                run_pending_user_data_repairs_conn(conn, now + Duration::from_hours(24))?;
                 assert_eq!(load_user_data_repair_status_conn(conn, "failed_transaction_accounting_v1")?, Some(UserDataRepairStatus::Completed));
                 Ok::<(), DbError>(())
             }).unwrap();
@@ -1217,7 +1217,7 @@ mod tests {
         let user = UserId::new();
         initialize_user_db_for_test(user).unwrap();
         with_user_db_mut(user, |conn| {
-            conn.execute("INSERT INTO chain_transactions (id, asset_id, network, tx_hash, status, created_at, updated_at) VALUES ('missing', 'ethereum', 'mainnet', ?1, 'failed', ?2, ?2)", params!["78".repeat(32), dt("2026-09-20T10:00:00Z").to_rfc3339()]).unwrap();
+            conn.execute("INSERT INTO chain_transactions (id, asset_id, network, tx_hash, status, created_at, updated_at) VALUES ('missing', 'ethereum', 'mainnet', ?1, 'failed', ?2, ?2)", params!["78".repeat(32), crate::timestamps::rfc3339(dt("2026-09-20T10:00:00Z"))]).unwrap();
             reset_accounting_repair(conn);
             Ok::<(), DbError>(())
         }).unwrap();
@@ -1246,8 +1246,8 @@ mod tests {
             let hash = "78".repeat(32);
             seed_accounting_history(conn, &source, Network::Mainnet, &address.checksummed(), now);
             // Existing funding has no raw coverage and must survive replay.
-            conn.execute("INSERT INTO chain_transactions (id, asset_id, network, tx_hash, status, block_time, created_at, updated_at) VALUES ('funding', 'ethereum', 'mainnet', ?1, 'confirmed', ?2, ?2, ?2)", params!["67".repeat(32), (now - Duration::days(1)).to_rfc3339()]).unwrap();
-            conn.execute("INSERT INTO account_transfers (id, chain_transaction_id, asset_id, network, tx_hash, transfer_index, provider_transfer_key, transfer_kind, to_address, to_address_id, value_amount_hi, value_amount_lo, created_at, updated_at) VALUES ('funding', 'funding', 'ethereum', 'mainnet', ?1, 0, 'normal', 'normal', ?2, ?3, 0, 50000, ?4, ?4)", params!["67".repeat(32), address.checksummed(), account.address_id.to_string(), now.to_rfc3339()]).unwrap();
+            conn.execute("INSERT INTO chain_transactions (id, asset_id, network, tx_hash, status, block_time, created_at, updated_at) VALUES ('funding', 'ethereum', 'mainnet', ?1, 'confirmed', ?2, ?2, ?2)", params!["67".repeat(32), crate::timestamps::rfc3339(now - Duration::from_hours(24))]).unwrap();
+            conn.execute("INSERT INTO account_transfers (id, chain_transaction_id, asset_id, network, tx_hash, transfer_index, provider_transfer_key, transfer_kind, to_address, to_address_id, value_amount_hi, value_amount_lo, created_at, updated_at) VALUES ('funding', 'funding', 'ethereum', 'mainnet', ?1, 0, 'normal', 'normal', ?2, ?3, 0, 50000, ?4, ?4)", params!["67".repeat(32), address.checksummed(), account.address_id.to_string(), crate::timestamps::rfc3339(now)]).unwrap();
             let mut payload: serde_json::Value = serde_json::from_slice(&raw_normal_payload(&hash, "0x1111111111111111111111111111111111111111", "33")).unwrap();
             payload["from"] = address.checksummed().into();
             payload["isError"] = "1".into();
@@ -1256,9 +1256,9 @@ mod tests {
             conn.execute("UPDATE raw_etherscan_normal_transaction_versions SET payload_bytes = ?1", [serde_json::to_vec(&payload).unwrap()]).unwrap();
             conn.execute("DELETE FROM raw_etherscan_internal_transaction_versions", []).unwrap();
             conn.execute("DELETE FROM account_transfers WHERE provider_transfer_key = 'internal:1'", []).unwrap();
-            run_pending_user_data_repairs_conn(conn, now + Duration::days(1))?;
+            run_pending_user_data_repairs_conn(conn, now + Duration::from_hours(24))?;
             let row: (String, String, i64, i64, i64, i64) = conn.query_row("SELECT status, occurred_at, value_amount_lo, balance_delta_lo, balance_delta_negative, closing_balance_lo FROM account_transaction_ledger WHERE tx_hash = ?1", [hash], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).unwrap();
-            assert_eq!(row, ("failed".into(), now.to_rfc3339(), 33, 21000, 1, 29000));
+            assert_eq!(row, ("failed".into(), crate::timestamps::rfc3339(now), 33, 21000, 1, 29000));
             Ok::<(), DbError>(())
         }).unwrap();
     }
@@ -1281,7 +1281,7 @@ mod tests {
                 [],
             )
             .unwrap();
-            run_pending_user_data_repairs_conn(conn, now + Duration::days(1))?;
+            run_pending_user_data_repairs_conn(conn, now + Duration::from_hours(24))?;
             let row: (String, i64) = conn
                 .query_row(
                     "SELECT status, value_amount_lo FROM account_transaction_ledger",
@@ -1331,7 +1331,7 @@ mod tests {
                 [serde_json::to_vec(&payload).unwrap()],
             )
             .unwrap();
-            run_pending_user_data_repairs_conn(conn, now + Duration::days(1))?;
+            run_pending_user_data_repairs_conn(conn, now + Duration::from_hours(24))?;
             assert_eq!(
                 conn.query_row(
                     "SELECT COUNT(*) FROM account_transaction_ledger WHERE account_id = ?1",
@@ -1380,7 +1380,7 @@ mod tests {
             assert!(run_pending_user_data_repairs_conn(conn, now).is_err());
             assert_eq!(conn.query_row("SELECT COUNT(*) FROM chain_transactions WHERE tx_hash = ?1", [&hash], |r| r.get::<_, i64>(0)).unwrap(), 0);
             conn.execute_batch("DROP TRIGGER fail_later").unwrap();
-            run_pending_user_data_repairs_conn(conn, now + Duration::days(1))?;
+            run_pending_user_data_repairs_conn(conn, now + Duration::from_hours(24))?;
             assert_eq!(conn.query_row("SELECT COUNT(*) FROM chain_transactions WHERE tx_hash = ?1", [&hash], |r| r.get::<_, i64>(0)).unwrap(), 0);
             assert_eq!(conn.query_row("SELECT COUNT(*) FROM raw_etherscan_internal_transaction_versions WHERE tx_hash = ?1", [&hash], |r| r.get::<_, i64>(0)).unwrap(), 1);
             Ok::<(), DbError>(())
@@ -1399,23 +1399,23 @@ mod tests {
             let source = source_connection_id(conn, account.address_id);
             let hash = "78".repeat(32);
             seed_accounting_history(conn, &source, Network::Mainnet, &address.checksummed(), now);
-            conn.execute("INSERT INTO chain_transactions (id, asset_id, network, tx_hash, status, block_time, created_at, updated_at) VALUES ('funding', 'ethereum', 'mainnet', ?1, 'confirmed', ?2, ?2, ?2)", params!["67".repeat(32), (now - Duration::days(1)).to_rfc3339()]).unwrap();
-            conn.execute("INSERT INTO account_transfers (id, chain_transaction_id, asset_id, network, tx_hash, transfer_index, provider_transfer_key, transfer_kind, to_address, to_address_id, value_amount_hi, value_amount_lo, created_at, updated_at) VALUES ('funding', 'funding', 'ethereum', 'mainnet', ?1, 0, 'normal', 'normal', ?2, ?3, 0, 50000, ?4, ?4)", params!["67".repeat(32), address.checksummed(), account.address_id.to_string(), now.to_rfc3339()]).unwrap();
+            conn.execute("INSERT INTO chain_transactions (id, asset_id, network, tx_hash, status, block_time, created_at, updated_at) VALUES ('funding', 'ethereum', 'mainnet', ?1, 'confirmed', ?2, ?2, ?2)", params!["67".repeat(32), crate::timestamps::rfc3339(now - Duration::from_hours(24))]).unwrap();
+            conn.execute("INSERT INTO account_transfers (id, chain_transaction_id, asset_id, network, tx_hash, transfer_index, provider_transfer_key, transfer_kind, to_address, to_address_id, value_amount_hi, value_amount_lo, created_at, updated_at) VALUES ('funding', 'funding', 'ethereum', 'mainnet', ?1, 0, 'normal', 'normal', ?2, ?3, 0, 50000, ?4, ?4)", params!["67".repeat(32), address.checksummed(), account.address_id.to_string(), crate::timestamps::rfc3339(now)]).unwrap();
             conn.execute("UPDATE account_transfers SET from_address = ?1, from_address_id = ?2, to_address = '0x1111111111111111111111111111111111111111', to_address_id = NULL, value_amount_lo = 33 WHERE tx_hash = ?3 AND provider_transfer_key = 'normal'", params![address.checksummed(), account.address_id.to_string(), hash]).unwrap();
-            conn.execute("UPDATE chain_transactions SET block_hash = 'retained-block', block_time = ?1, nonce = 7 WHERE tx_hash = ?2", params![now.to_rfc3339(), hash]).unwrap();
+            conn.execute("UPDATE chain_transactions SET block_hash = 'retained-block', block_time = ?1, nonce = 7 WHERE tx_hash = ?2", params![crate::timestamps::rfc3339(now), hash]).unwrap();
             conn.execute("DELETE FROM raw_etherscan_normal_transaction_versions", []).unwrap();
             conn.execute("UPDATE account_transfers SET provider_transfer_key = 'legacy:0' WHERE tx_hash = ?1 AND provider_transfer_key = 'normal'", [&hash]).unwrap();
             let mut payload: serde_json::Value = serde_json::from_slice(&raw_internal_payload(&hash, "1", &address.checksummed(), "11")).unwrap();
             payload["timeStamp"] = "".into();
             conn.execute("UPDATE raw_etherscan_internal_transaction_versions SET payload_bytes = ?1", [serde_json::to_vec(&payload).unwrap()]).unwrap();
-            run_pending_user_data_repairs_conn(conn, now + Duration::days(1))?;
+            run_pending_user_data_repairs_conn(conn, now + Duration::from_hours(24))?;
             let metadata = conn.query_row("SELECT status, fee_amount_hi, fee_amount_lo, nonce, block_height, block_hash, block_time FROM chain_transactions WHERE tx_hash = ?1", [&hash], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, Option<i64>>(3)?, r.get::<_, Option<i64>>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, Option<String>>(6)?))).unwrap();
-            assert_eq!(metadata, ("confirmed".into(), Some(0), Some(21000), Some(7), Some(10), Some("retained-block".into()), Some(now.to_rfc3339())));
+            assert_eq!(metadata, ("confirmed".into(), Some(0), Some(21000), Some(7), Some(10), Some("retained-block".into()), Some(crate::timestamps::rfc3339(now))));
             let ledger: (Option<i64>, i64, i64, i64) = conn.query_row("SELECT fee_amount_lo, balance_delta_lo, balance_delta_negative, closing_balance_lo FROM account_transaction_ledger WHERE tx_hash = ?1", [&hash], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
             assert_eq!(ledger, (Some(21000), 21022, 1, 28978));
             let tables = ["chain_transactions", "account_transfers", "account_transaction_ledger", "user_data_repairs"];
             let snapshot = accounting_snapshot(conn, &tables);
-            run_pending_user_data_repairs_conn(conn, now + Duration::days(2))?;
+            run_pending_user_data_repairs_conn(conn, now + Duration::from_hours(48))?;
             assert_eq!(snapshot, accounting_snapshot(conn, &tables));
             Ok::<(), DbError>(())
         }).unwrap();
@@ -1431,11 +1431,11 @@ mod tests {
         let account = create_eth_wallet_account_fixture(user, &address, "Repair", now);
         with_user_db_mut(user, |conn| {
             for (id, hash, amount, sender, time) in [
-                ("funding", "67".repeat(32), 2000, false, now - Duration::days(1)),
+                ("funding", "67".repeat(32), 2000, false, now - Duration::from_hours(24)),
                 ("send", "78".repeat(32), 400, true, now),
             ] {
-                conn.execute("INSERT INTO chain_transactions (id, asset_id, network, tx_hash, status, block_time, fee_amount_hi, fee_amount_lo, created_at, updated_at) VALUES (?1, 'ethereum', 'mainnet', ?2, 'confirmed', ?3, 0, 1, ?3, ?3)", params![id, hash, time.to_rfc3339()]).unwrap();
-                conn.execute("INSERT INTO account_transfers (id, chain_transaction_id, asset_id, network, tx_hash, transfer_index, provider_transfer_key, transfer_kind, from_address_id, to_address_id, value_amount_hi, value_amount_lo, created_at, updated_at) VALUES (?1, ?1, 'ethereum', 'mainnet', ?2, 0, 'legacy:0', 'normal', ?3, ?4, 0, ?5, ?6, ?6)", params![id, hash, sender.then(|| account.address_id.to_string()), (!sender).then(|| account.address_id.to_string()), amount, time.to_rfc3339()]).unwrap();
+                conn.execute("INSERT INTO chain_transactions (id, asset_id, network, tx_hash, status, block_time, fee_amount_hi, fee_amount_lo, created_at, updated_at) VALUES (?1, 'ethereum', 'mainnet', ?2, 'confirmed', ?3, 0, 1, ?3, ?3)", params![id, hash, crate::timestamps::rfc3339(time)]).unwrap();
+                conn.execute("INSERT INTO account_transfers (id, chain_transaction_id, asset_id, network, tx_hash, transfer_index, provider_transfer_key, transfer_kind, from_address_id, to_address_id, value_amount_hi, value_amount_lo, created_at, updated_at) VALUES (?1, ?1, 'ethereum', 'mainnet', ?2, 0, 'legacy:0', 'normal', ?3, ?4, 0, ?5, ?6, ?6)", params![id, hash, sender.then(|| account.address_id.to_string()), (!sender).then(|| account.address_id.to_string()), amount, crate::timestamps::rfc3339(time)]).unwrap();
             }
             reset_accounting_repair(conn);
             run_pending_user_data_repairs_conn(conn, now)?;
@@ -1637,7 +1637,7 @@ mod tests {
         rebuild_account_transaction_ledger(user_id, second.account_id, observed_at)?;
         let first_run_id = TransactionSyncRunId::new();
         let second_run_id = TransactionSyncRunId::new();
-        let completed_at = observed_at + Duration::seconds(1);
+        let completed_at = observed_at + Duration::from_secs(1);
         mark_address_sync_started(user_id, first.address_id, first_run_id, observed_at)?;
         mark_address_sync_started(user_id, second.address_id, second_run_id, observed_at)?;
         mark_account_integration_sync_started(
@@ -1820,7 +1820,7 @@ mod tests {
                         add_result.account_id.to_string(),
                         send_hash.as_str(),
                         10_000_000_i64,
-                        seeded_at.to_rfc3339()
+                        crate::timestamps::rfc3339(seeded_at)
                     ],
                 )
                 .map_err(|err| DbError::new(format!("Failed to corrupt send ledger row: {err}")))?;
@@ -1836,7 +1836,7 @@ mod tests {
                     params![
                         BTC_LEDGER_VALUE_EXCLUDES_FEE_REPAIR,
                         UserDataRepairStatus::Pending.as_str(),
-                        seeded_at.to_rfc3339()
+                        crate::timestamps::rfc3339(seeded_at)
                     ],
                 )
                 .map_err(|err| DbError::new(format!("Failed to reset repair status: {err}")))?;
@@ -1947,7 +1947,7 @@ mod tests {
                 "INSERT INTO chain_transactions
                      (id, asset_id, network, tx_hash, status, block_height, block_hash, block_time, fee_amount_lo, fee_amount_hi, nonce, created_at, updated_at)
                  VALUES (?1, 'ethereum', 'mainnet', ?2, 'confirmed', 1, 'blockhash-eth', ?3, NULL, NULL, NULL, ?3, ?3)",
-                params![eth_chain_transaction_id, eth_hash, seeded_at.to_rfc3339()],
+                params![eth_chain_transaction_id, eth_hash, crate::timestamps::rfc3339(seeded_at)],
             )
             .map_err(|err| DbError::new(format!("Failed to insert eth chain tx fixture: {err}")))?;
             let rows = conn.execute(
@@ -1962,7 +1962,7 @@ mod tests {
                     eth_chain_transaction_id,
                     eth_hash,
                     eth_address.checksummed(),
-                    seeded_at.to_rfc3339(),
+                    crate::timestamps::rfc3339(seeded_at),
                     eth.account_id.to_string()
                 ],
             )
@@ -1991,7 +1991,7 @@ mod tests {
                 params![
                     NATIVE_LEDGER_BALANCE_DELTA_REPAIR,
                     UserDataRepairStatus::Pending.as_str(),
-                    seeded_at.to_rfc3339()
+                    crate::timestamps::rfc3339(seeded_at)
                 ],
             )
             .map_err(|err| DbError::new(format!("Failed to reset native repair status: {err}")))?;
@@ -2051,7 +2051,7 @@ mod tests {
                 tx_hash,
                 "1",
                 raw_internal_payload(tx_hash, "1", &address_a.checksummed(), "99"),
-                now - chrono::Duration::minutes(1),
+                now - jiff::SignedDuration::from_mins(1),
             );
             seed_internal_head(
                 conn,
@@ -2076,7 +2076,7 @@ mod tests {
                      (id, asset_id, network, tx_hash, status, block_height, created_at, updated_at)
                  VALUES ('stale-chain', 'ethereum', 'mainnet', ?1, 'confirmed', 10, ?2, ?2),
                         ('orphan-chain', 'ethereum', 'mainnet', ?3, 'confirmed', 9, ?2, ?2)",
-                params![tx_hash, now.to_rfc3339(), orphan_hash],
+                params![tx_hash, crate::timestamps::rfc3339(now), orphan_hash],
             )
             .map_err(|err| DbError::new(format!("Failed to seed chain rows: {err}")))?;
             conn.execute(
@@ -2090,7 +2090,7 @@ mod tests {
                     tx_hash,
                     address_a.checksummed(),
                     account_a.address_id.to_string(),
-                    now.to_rfc3339()
+                    crate::timestamps::rfc3339(now)
                 ],
             )
             .map_err(|err| DbError::new(format!("Failed to seed stale transfer: {err}")))?;
@@ -2209,7 +2209,7 @@ mod tests {
                 "INSERT INTO chain_transactions
                      (id, asset_id, network, tx_hash, status, block_height, created_at, updated_at)
                  VALUES ('fallback-chain', 'ethereum', 'mainnet', ?1, 'confirmed', 10, ?2, ?2)",
-                params![tx_hash, now.to_rfc3339()],
+                params![tx_hash, crate::timestamps::rfc3339(now)],
             )
             .map_err(|err| DbError::new(format!("Failed to seed fallback chain row: {err}")))?;
             conn.execute(
@@ -2223,7 +2223,7 @@ mod tests {
                     tx_hash,
                     address_a.checksummed(),
                     account_a.address_id.to_string(),
-                    now.to_rfc3339()
+                    crate::timestamps::rfc3339(now)
                 ],
             )
             .map_err(|err| DbError::new(format!("Failed to seed fallback transfer: {err}")))?;

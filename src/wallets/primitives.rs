@@ -1,5 +1,4 @@
-use chrono::NaiveDate;
-use chrono_tz::Tz;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
@@ -48,21 +47,21 @@ impl TransactionSortDirection {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub(crate) struct ReportDateParam(NaiveDate);
+pub(crate) struct ReportDateParam(Date);
 
 impl ReportDateParam {
-    pub(crate) fn from_naive_date(value: NaiveDate) -> Self {
+    pub(crate) fn from_naive_date(value: Date) -> Self {
         Self(value)
     }
 
-    pub(crate) fn into_naive_date(self) -> NaiveDate {
+    pub(crate) fn into_naive_date(self) -> Date {
         self.0
     }
 }
 
 impl fmt::Display for ReportDateParam {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0.format("%Y-%m-%d"))
+        write!(f, "{}", self.0.strftime("%Y-%m-%d"))
     }
 }
 
@@ -81,7 +80,7 @@ impl FromStr for ReportDateParam {
     type Err = ReportDateParamParseError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d")
+        Date::strptime("%Y-%m-%d", value.trim())
             .map(Self)
             .map_err(|_| ReportDateParamParseError)
     }
@@ -120,8 +119,7 @@ impl FromStr for ReportTimezoneParam {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         value
             .trim()
-            .parse::<Tz>()
-            .map(crate::models::UserTimezone)
+            .parse::<crate::models::UserTimezone>()
             .map(Self)
             .map_err(|_| ReportTimezoneParamParseError)
     }
@@ -799,7 +797,7 @@ mod tests {
 
         assert_eq!(
             parsed.into_naive_date(),
-            NaiveDate::from_ymd_opt(2026, 3, 30).expect("valid date")
+            Date::new(2026, 3, 30).expect("valid date")
         );
         assert_eq!(parsed.to_string(), "2026-03-30");
     }
@@ -819,7 +817,7 @@ mod tests {
         assert_eq!(parsed.to_string(), "Europe/Amsterdam");
         assert_eq!(
             parsed.into_user_timezone(),
-            crate::models::UserTimezone("Europe/Amsterdam".parse().expect("valid timezone"))
+            "Europe/Amsterdam".parse().expect("valid timezone")
         );
     }
 }

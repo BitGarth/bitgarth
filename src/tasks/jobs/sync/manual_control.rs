@@ -39,9 +39,7 @@ fn ensure_manual_history_sync_allowed(
     repair_owns_account: bool,
 ) -> Result<(), UserTransactionMonitorError> {
     if repair_owns_account {
-        return Err(UserTransactionMonitorError::Db(crate::db::DbError::new(
-            "Bitcoin history correctness repair is in progress",
-        )));
+        return Err(UserTransactionMonitorError::HistoryRepairInProgress);
     }
     Ok(())
 }
@@ -298,19 +296,29 @@ pub(crate) fn run_manual_sync_control(
     tracing::info!(target: "wallet_sync", %run_id, "manual_sync_started");
     let result =
         run_manual_sync_control_inner(user_id, native_account_id, iteration_budget, run_id);
-    let (outcome, failure_kind) = match &result {
-        Err(error) => ("failure", Some(error.log_category())),
-        Ok(response) if response.error_message.is_some() => ("partial", Some("work_item_failed")),
-        Ok(_) => ("success", None),
-    };
-    tracing::info!(
-        target: "wallet_sync",
-        %run_id,
-        duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-        outcome,
-        failure_kind,
-        "manual_sync_completed"
-    );
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    match &result {
+        Ok(response) if response.error_message.is_none() => tracing::info!(
+            target: "wallet_sync", %run_id, %user_id, account_id = %native_account_id,
+            outcome = "success", duration_ms, iterations_completed = response.iterations_completed,
+            "manual_sync_completed"
+        ),
+        Ok(response) => tracing::warn!(
+            target: "wallet_sync", %run_id, %user_id, account_id = %native_account_id,
+            outcome = "partial", duration_ms, iterations_completed = response.iterations_completed,
+            "manual_sync_completed"
+        ),
+        Err(UserTransactionMonitorError::HistoryRepairInProgress) => tracing::info!(
+            target: "wallet_sync", %run_id, %user_id, account_id = %native_account_id,
+            outcome = "deferred", reason = "history_repair_in_progress", duration_ms,
+            "manual_sync_completed"
+        ),
+        Err(error) => tracing::error!(
+            target: "wallet_sync", %run_id, %user_id, account_id = %native_account_id,
+            outcome = "failure", duration_ms, failure_kind = error.log_category(),
+            "manual_sync_completed"
+        ),
+    }
     result
 }
 
@@ -525,7 +533,7 @@ mod tests {
             run.user_id,
             address.address_id,
             run.run_id,
-            run.started_at - chrono::Duration::seconds(1),
+            run.started_at - jiff::SignedDuration::from_secs(1),
         )
         .expect("address sync state should persist");
         let complete = crate::db::publish_bitcoin_account_completion(
@@ -629,7 +637,7 @@ mod tests {
                 run.user_id,
                 address.address_id,
                 run.run_id,
-                now - chrono::Duration::seconds(1),
+                now - jiff::SignedDuration::from_secs(1),
             )
             .expect("address sync state should persist");
             let complete = crate::db::publish_bitcoin_account_completion(
@@ -655,7 +663,7 @@ mod tests {
                 run.user_id,
                 account_id,
                 crate::transactions::SyncIntegrationId::Mempool,
-                now - chrono::Duration::seconds(1),
+                now - jiff::SignedDuration::from_secs(1),
             )
             .expect("interrupted integration start should persist");
 

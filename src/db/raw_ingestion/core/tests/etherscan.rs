@@ -5,7 +5,7 @@ use crate::db::error::DbError;
 use crate::db::user_db::{with_user_db, with_user_db_mut};
 use crate::models::UserId;
 use crate::wallets::{DigitalAssetAddressId, Network};
-use chrono::Utc;
+use jiff::Timestamp;
 use rusqlite::params;
 use ulid::Ulid;
 
@@ -102,7 +102,7 @@ fn insert_raw_etherscan_normal_version_reuses_existing_row_for_exact_duplicate()
         r#"{"hash":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa11","blockNumber":"10","timeStamp":"1","from":"0x1111111111111111111111111111111111111111","to":"0x2222222222222222222222222222222222222222","value":"5","gasPrice":"7","gasUsed":"9","isError":"0","txreceipt_status":"1","nonce":"3"}"#,
     );
     let payload_hash_sha256_hex = PayloadSha256Hex::from_payload(&payload_bytes);
-    let observed_at = Utc::now();
+    let observed_at = Timestamp::now();
 
     let first = insert_raw_etherscan_normal_transaction_version(
         user_id,
@@ -127,7 +127,7 @@ fn insert_raw_etherscan_normal_version_reuses_existing_row_for_exact_duplicate()
             tx_hash: tx_hash.clone(),
             payload_hash_sha256_hex,
             payload_bytes,
-            first_observed_at: observed_at + chrono::Duration::seconds(5),
+            first_observed_at: observed_at + jiff::SignedDuration::from_secs(5),
         },
     )
     .expect("second raw etherscan normal insert should reuse");
@@ -155,7 +155,7 @@ fn insert_raw_etherscan_internal_version_reuses_existing_row_for_exact_duplicate
         r#"{"hash":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa12","blockNumber":"10","timeStamp":"1","from":"0x1111111111111111111111111111111111111111","to":"0x2222222222222222222222222222222222222222","value":"5","isError":"0","type":"call","traceId":"4"}"#,
     );
     let payload_hash_sha256_hex = PayloadSha256Hex::from_payload(&payload_bytes);
-    let observed_at = Utc::now();
+    let observed_at = Timestamp::now();
 
     let first = insert_raw_etherscan_internal_transaction_version(
         user_id,
@@ -182,7 +182,7 @@ fn insert_raw_etherscan_internal_version_reuses_existing_row_for_exact_duplicate
             trace_id,
             payload_hash_sha256_hex,
             payload_bytes,
-            first_observed_at: observed_at + chrono::Duration::seconds(5),
+            first_observed_at: observed_at + jiff::SignedDuration::from_secs(5),
         },
     )
     .expect("second raw etherscan internal insert should reuse");
@@ -540,7 +540,7 @@ fn raw_etherscan_normal_observations_reassemble_page_in_item_order() {
         sync_run.source_connection_id.clone(),
         RawObservationSetGroupingKind::EtherscanNormal,
         r#"{"endpoint_family":"txlist","page_number":1,"page_size":1000,"start_block":"0","end_block":"99999999","window_index":0}"#,
-        Utc::now(),
+        Timestamp::now(),
     );
     let source_connection_id = sync_run.source_connection_id.clone();
     let first_payload = sample_payload(
@@ -558,7 +558,7 @@ fn raw_etherscan_normal_observations_reassemble_page_in_item_order() {
             tx_hash: sample_txid("21"),
             payload_hash_sha256_hex: PayloadSha256Hex::from_payload(&first_payload),
             payload_bytes: first_payload,
-            first_observed_at: Utc::now(),
+            first_observed_at: Timestamp::now(),
         },
     )
     .expect("first version should insert");
@@ -571,7 +571,7 @@ fn raw_etherscan_normal_observations_reassemble_page_in_item_order() {
             tx_hash: sample_txid("22"),
             payload_hash_sha256_hex: PayloadSha256Hex::from_payload(&second_payload),
             payload_bytes: second_payload,
-            first_observed_at: Utc::now(),
+            first_observed_at: Timestamp::now(),
         },
     )
     .expect("second version should insert");
@@ -584,7 +584,7 @@ fn raw_etherscan_normal_observations_reassemble_page_in_item_order() {
             raw_observation_set_id: observation_set.raw_observation_set_id,
             raw_etherscan_normal_transaction_version_id: second_version.raw_version_id,
             page_item_index: 1,
-            observed_at: Utc::now(),
+            observed_at: Timestamp::now(),
         },
     )
     .expect("second observation should insert");
@@ -596,7 +596,7 @@ fn raw_etherscan_normal_observations_reassemble_page_in_item_order() {
             raw_observation_set_id: observation_set.raw_observation_set_id,
             raw_etherscan_normal_transaction_version_id: first_version.raw_version_id,
             page_item_index: 0,
-            observed_at: Utc::now(),
+            observed_at: Timestamp::now(),
         },
     )
     .expect("first observation should insert");
@@ -646,7 +646,7 @@ fn raw_etherscan_internal_observations_reassemble_page_in_item_order() {
         sync_run.source_connection_id.clone(),
         RawObservationSetGroupingKind::EtherscanInternal,
         r#"{"endpoint_family":"txlistinternal","page_number":1,"page_size":1000,"start_block":"0","end_block":"99999999","window_index":0}"#,
-        Utc::now(),
+        Timestamp::now(),
     );
     let source_connection_id = sync_run.source_connection_id.clone();
     let first_payload = sample_payload(
@@ -665,7 +665,7 @@ fn raw_etherscan_internal_observations_reassemble_page_in_item_order() {
             trace_id: EtherscanTraceId::parse("0").expect("trace id"),
             payload_hash_sha256_hex: PayloadSha256Hex::from_payload(&first_payload),
             payload_bytes: first_payload,
-            first_observed_at: Utc::now(),
+            first_observed_at: Timestamp::now(),
         },
     )
     .expect("first internal version should insert");
@@ -679,7 +679,7 @@ fn raw_etherscan_internal_observations_reassemble_page_in_item_order() {
             trace_id: EtherscanTraceId::parse("1").expect("trace id"),
             payload_hash_sha256_hex: PayloadSha256Hex::from_payload(&second_payload),
             payload_bytes: second_payload,
-            first_observed_at: Utc::now(),
+            first_observed_at: Timestamp::now(),
         },
     )
     .expect("second internal version should insert");
@@ -692,7 +692,7 @@ fn raw_etherscan_internal_observations_reassemble_page_in_item_order() {
             raw_observation_set_id: observation_set.raw_observation_set_id,
             raw_etherscan_internal_transaction_version_id: second_version.raw_version_id,
             page_item_index: 1,
-            observed_at: Utc::now(),
+            observed_at: Timestamp::now(),
         },
     )
     .expect("second internal observation should insert");
@@ -704,7 +704,7 @@ fn raw_etherscan_internal_observations_reassemble_page_in_item_order() {
             raw_observation_set_id: observation_set.raw_observation_set_id,
             raw_etherscan_internal_transaction_version_id: first_version.raw_version_id,
             page_item_index: 0,
-            observed_at: Utc::now(),
+            observed_at: Timestamp::now(),
         },
     )
     .expect("first internal observation should insert");
@@ -763,9 +763,9 @@ fn raw_etherscan_normal_versions_reject_invalid_tx_hash_shape() {
                     "not-a-hash",
                     "a".repeat(64),
                     vec![1_u8],
-                    Utc::now().to_rfc3339(),
+                    crate::timestamps::rfc3339(Timestamp::now()),
                     Option::<String>::None,
-                    Utc::now().to_rfc3339(),
+                    crate::timestamps::rfc3339(Timestamp::now()),
                 ],
             )
             .map(|_| ())
@@ -805,9 +805,9 @@ fn raw_etherscan_internal_versions_reject_empty_trace_id() {
                     "",
                     "b".repeat(64),
                     vec![1_u8],
-                    Utc::now().to_rfc3339(),
+                    crate::timestamps::rfc3339(Timestamp::now()),
                     Option::<String>::None,
-                    Utc::now().to_rfc3339(),
+                    crate::timestamps::rfc3339(Timestamp::now()),
                 ],
             )
             .map(|_| ())

@@ -2,7 +2,7 @@ use super::GENERATED_HEADER;
 use crate::amounts::{UnsignedAmount, format_unsigned_amount_fixed};
 use crate::transactions::{AccountTransactionDirection, ChainTransactionStatus, display_tx_hash};
 use crate::wallets::{SyncedAssetId, WalletAccountId};
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{Timestamp, civil::Date};
 use std::cmp::Ordering;
 
 const UNKNOWN_EXPENSE_ACCOUNT: &str = "expenses:unknown";
@@ -29,7 +29,7 @@ pub(crate) struct AggregatedAccountTransaction {
     pub(crate) status: ChainTransactionStatus,
     pub(crate) balance_delta: i128,
     pub(crate) fee: UnsignedAmount,
-    pub(crate) occurred_at: DateTime<Utc>,
+    pub(crate) occurred_at: Timestamp,
     pub(crate) block_height: Option<i64>,
     pub(crate) nonce: Option<i64>,
     pub(crate) min_transfer_index: Option<i64>,
@@ -39,7 +39,7 @@ pub(crate) struct AggregatedAccountTransaction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CustomBalanceAssertionRenderRow {
     pub(crate) assertion_id: String,
-    pub(crate) asserted_on: NaiveDate,
+    pub(crate) asserted_on: Date,
     pub(crate) asserted_balance: UnsignedAmount,
     pub(crate) note: Option<String>,
     pub(crate) source: BalanceAssertionSource,
@@ -236,7 +236,7 @@ fn push_transaction_header(
 ) {
     lines.push(format!(
         "{} * {}",
-        transaction.occurred_at.format("%Y-%m-%d"),
+        transaction.occurred_at.strftime("%Y-%m-%d"),
         if transaction.status == ChainTransactionStatus::Failed {
             format!(
                 "Failed transaction fee — {}",
@@ -268,7 +268,7 @@ pub(crate) fn build_custom_balance_assertion_transaction(
     [
         format!(
             "{} * {description}",
-            assertion.asserted_on.format("%Y-%m-%d")
+            assertion.asserted_on.strftime("%Y-%m-%d")
         ),
         format!(
             "    {}    = {} {}",
@@ -361,16 +361,15 @@ fn sanitize_hledger_description_fragment(note: &str) -> Option<String> {
 #[cfg(all(test, not(bitgarth_db_unit_only)))]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
     use std::str::FromStr;
 
     fn fixed_account_id() -> WalletAccountId {
         WalletAccountId::from_str("01KGQYDBAH5B0JD0BSF2VX95FR").expect("valid ULID")
     }
 
-    fn fixed_timestamp(hour: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2024, 3, 17, hour, 0, 0)
-            .single()
+    fn fixed_timestamp(hour: i8) -> Timestamp {
+        jiff::tz::Offset::UTC
+            .to_timestamp(jiff::civil::datetime(2024, 3, 17, hour, 0, 0, 0))
             .expect("valid timestamp")
     }
 
@@ -438,7 +437,7 @@ commodity 0.000000000000000000 ETH
             8,
             &CustomBalanceAssertionRenderRow {
                 assertion_id: "01KGQYDBAH5B0JD0BSF2VX95FR".to_string(),
-                asserted_on: NaiveDate::from_ymd_opt(2026, 2, 24).expect("valid date"),
+                asserted_on: Date::new(2026, 2, 24).expect("valid date"),
                 asserted_balance: UnsignedAmount::from_u128(23_456_700_000),
                 note: Some("  corrected;\nmanual snapshot ".to_string()),
                 source: BalanceAssertionSource::Manual,
@@ -461,7 +460,7 @@ commodity 0.000000000000000000 ETH
             8,
             &CustomBalanceAssertionRenderRow {
                 assertion_id: "01KGQYDBAH5B0JD0BSF2VX95FS".to_string(),
-                asserted_on: NaiveDate::from_ymd_opt(2026, 2, 25).expect("valid date"),
+                asserted_on: Date::new(2026, 2, 25).expect("valid date"),
                 asserted_balance: UnsignedAmount::from_u128(23_456_700_000),
                 note: None,
                 source: BalanceAssertionSource::Manual,
@@ -484,7 +483,7 @@ commodity 0.000000000000000000 ETH
             8,
             &CustomBalanceAssertionRenderRow {
                 assertion_id: "api-balance:account:2026-02-25T00:00:00Z:1".to_string(),
-                asserted_on: NaiveDate::from_ymd_opt(2026, 2, 25).expect("valid date"),
+                asserted_on: Date::new(2026, 2, 25).expect("valid date"),
                 asserted_balance: UnsignedAmount::from_u128(50_000_000),
                 note: Some("provider balance sync".to_string()),
                 source: BalanceAssertionSource::Api,
@@ -503,7 +502,7 @@ commodity 0.000000000000000000 ETH
             8,
             &CustomBalanceAssertionRenderRow {
                 assertion_id: "01KGQYDBAH5B0JD0BSF2VX95FT".to_string(),
-                asserted_on: NaiveDate::from_ymd_opt(2026, 2, 26).expect("valid date"),
+                asserted_on: Date::new(2026, 2, 26).expect("valid date"),
                 asserted_balance: UnsignedAmount::from_u128(250_000_000),
                 note: None,
                 source: BalanceAssertionSource::Manual,

@@ -7,13 +7,14 @@ use crate::integrations::coingecko::{
     client::{CoingeckoClient, CoingeckoError},
 };
 use crate::traces::client::{IntegrationLabel, TracedBlockingClient};
-use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
+use jiff::{SignedDuration as Duration, Timestamp, ToSpan, civil::Date};
 use rusqlite::{Connection, params};
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 type JobResult<T> = Result<T, Box<dyn std::error::Error>>;
+const HISTORY_START: Date = jiff::civil::date(1970, 1, 1);
 const REQUEST_BUDGET: usize = 8;
 const PAIR_REFRESH: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 const PARTIAL_RETRY_SECS: i64 = 24 * 60 * 60;
@@ -25,6 +26,7 @@ static LAST_PAIR_REFRESH: Mutex<Option<Instant>> = Mutex::new(None);
 pub(crate) struct SharedPriceHistorySummary {
     pub(crate) requests_attempted: usize,
     pub(crate) requests_succeeded: usize,
+    pub(crate) provider_failures: usize,
     pub(crate) history_limit_responses: usize,
     pub(crate) rows_written: usize,
     pub(crate) reason: &'static str,
@@ -38,6 +40,7 @@ impl SharedPriceHistorySummary {
         let mut summary = Self {
             requests_attempted: 0,
             requests_succeeded: 0,
+            provider_failures: 0,
             history_limit_responses: 0,
             rows_written: 0,
             reason: "no_work",
@@ -81,13 +84,13 @@ fn run(summary: &mut SharedPriceHistorySummary) -> JobResult<()> {
             store::refresh_pairs(&mut conn)?;
             conn.execute(
                 "DELETE FROM shared_history_deferrals WHERE retry_at<=?1",
-                [Utc::now().timestamp()],
+                [Timestamp::now().as_second()],
             )?;
             *last = Some(Instant::now());
         }
     }
-    let now = Utc::now();
-    if summary.backoff(&conn, now.timestamp())? || store::due_pair(&conn, now)?.is_none() {
+    let now = Timestamp::now();
+    if summary.backoff(&conn, now.as_second())? || store::due_pair(&conn, now)?.is_none() {
         return Ok(());
     }
     let client =
@@ -95,21 +98,21 @@ fn run(summary: &mut SharedPriceHistorySummary) -> JobResult<()> {
             .configure(|b| b.timeout(std::time::Duration::from_secs(10)))
             .build()
             .map_err(|e| e.to_string())?;
-    let api =
-        CoingeckoClient::from_credential_mode(client, CoinGeckoCredentialMode::PublicKeyless)?;
+    let api = CoingeckoClient::from_credential_mode(
+        client,
+        CoinGeckoCredentialMode::PublicKeyless,
+        crate::integrations::coingecko::pacing::KeylessAccess::SharedHistory,
+    )?;
     process_batch(
         summary,
         &conn,
         &PUBLIC_KEYLESS_HISTORY_REQUEST_LANE,
         || crate::tasks::TASK_MANAGER_SHUTTING_DOWN.load(Ordering::Acquire),
-        Utc::now,
+        Timestamp::now,
         crate::db::any_price_fetching_enabled,
         |pair, span| {
-            let start = span.start.and_time(NaiveTime::MIN).and_utc().timestamp();
-            let end = (span.end + Duration::days(1))
-                .and_time(NaiveTime::MIN)
-                .and_utc()
-                .timestamp();
+            let start = span.start.duration_since(HISTORY_START).as_secs();
+            let end = (span.end + 1.day()).duration_since(HISTORY_START).as_secs();
             api.market_chart_range(
                 &pair.provider_id,
                 &pair.currency.code().to_ascii_lowercase(),
@@ -123,18 +126,23 @@ fn run(summary: &mut SharedPriceHistorySummary) -> JobResult<()> {
 #[cfg(all(test, feature = "db-tests"))]
 pub(super) mod tests;
 
-fn daily_window(now: DateTime<Utc>, lane: Lane) -> DateSpan {
-    let publish = now.date_naive().and_time(NaiveTime::MIN).and_utc() + Duration::minutes(40);
+fn daily_publication(now: Timestamp) -> Timestamp {
+    let time = jiff::tz::Offset::UTC.to_datetime(now).time();
+    now - time.duration_since(jiff::civil::Time::MIN) + Duration::from_mins(40)
+}
+
+fn daily_window(now: Timestamp, lane: Lane) -> DateSpan {
+    let publish = daily_publication(now);
     let end = if now < publish {
-        now.date_naive() - Duration::days(1)
+        crate::timestamps::utc_date(now) - 1.day()
     } else {
-        now.date_naive()
+        crate::timestamps::utc_date(now)
     };
     DateSpan {
         end,
         start: match lane {
-            Lane::Recent => end - Duration::days(6),
-            Lane::History => NaiveDate::default(),
+            Lane::Recent => end - 6.days(),
+            Lane::History => HISTORY_START,
         },
     }
 }
@@ -143,7 +151,7 @@ fn planned_gap(
     conn: &Connection,
     pair: &SharedPricePair,
     window: DateSpan,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> JobResult<(Option<DateSpan>, i64)> {
     let mut excluded: Vec<_> = store::covered_dates(conn, pair, window.start, window.end)?
         .into_iter()
@@ -157,17 +165,17 @@ fn planned_gap(
         pair.asset_id,
         pair.currency.code(),
         pair.provider_id,
-        now.timestamp(),
+        now.as_second(),
         window.start,
         window.end
     ])?;
-    let publish = now.date_naive().and_time(NaiveTime::MIN).and_utc() + Duration::minutes(40);
+    let publish = daily_publication(now);
     let mut next = if now < publish {
         publish
     } else {
-        publish + Duration::days(1)
+        publish + Duration::from_hours(24)
     }
-    .timestamp();
+    .as_second();
     let mut probe = None;
     while let Some(row) = rows.next()? {
         excluded.push(DateSpan {
@@ -175,7 +183,7 @@ fn planned_gap(
             end: row.get(1)?,
         });
         next = next.min(row.get(2)?);
-        if let Some(end) = row.get::<_, Option<NaiveDate>>(3)? {
+        if let Some(end) = row.get::<_, Option<Date>>(3)? {
             probe = Some(end);
         }
     }
@@ -187,7 +195,7 @@ fn defer(
     pair: &SharedPricePair,
     span: DateSpan,
     until: i64,
-    probe: Option<NaiveDate>,
+    probe: Option<Date>,
 ) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO shared_history_deferrals VALUES(?1,?2,?3,?4,?5,?6,?7)
@@ -211,7 +219,7 @@ fn finish_window(
     pair: &SharedPricePair,
     lane: Lane,
     window: DateSpan,
-    now: DateTime<Utc>,
+    now: Timestamp,
     next_due: i64,
 ) -> JobResult<()> {
     let mut due = next_due;
@@ -225,16 +233,16 @@ fn finish_window(
                 pair.asset_id,
                 pair.currency.code(),
                 pair.provider_id,
-                now.timestamp(),
-                NaiveDate::default(),
+                now.as_second(),
+                HISTORY_START,
                 window.start
             ],
             |r| r.get(0),
         )?;
-        let next_window = if window.start == NaiveDate::default() || prefix {
+        let next_window = if window.start == HISTORY_START || prefix {
             None
         } else {
-            window.start.pred_opt()
+            window.start.yesterday().ok()
         };
         conn.execute(
             "UPDATE shared_history_pairs SET history_end=?3 WHERE asset_id=?1 AND quote_currency=?2",
@@ -250,7 +258,7 @@ fn finish_window(
                     pair.asset_id,
                     pair.currency.code(),
                     pair.provider_id,
-                    now.timestamp()
+                    now.as_second()
                 ],
                 |row| row.get(0),
             )?;
@@ -270,7 +278,7 @@ fn process_batch(
     // User-initiated keyless history holds this same lane until its rows are committed.
     request_lane: &Mutex<()>,
     shutting_down: impl Fn() -> bool,
-    clock: impl Fn() -> DateTime<Utc>,
+    clock: impl Fn() -> Timestamp,
     consent: impl Fn() -> Result<bool, crate::db::DbError>,
     mut fetch: impl FnMut(
         &SharedPricePair,
@@ -284,14 +292,14 @@ fn process_batch(
             summary.reason = "shutdown";
             break;
         }
-        if summary.requests_attempted == REQUEST_BUDGET || summary.backoff(conn, now.timestamp())? {
+        if summary.requests_attempted == REQUEST_BUDGET || summary.backoff(conn, now.as_second())? {
             break;
         }
         let _guard = request_lane
             .lock()
             .map_err(|_| "public history lane poisoned")?;
         let now = clock();
-        if summary.backoff(conn, now.timestamp())? {
+        if summary.backoff(conn, now.as_second())? {
             break;
         }
         let Some((pair, lane, cursor)) = store::due_pair(conn, now)? else {
@@ -300,7 +308,7 @@ fn process_batch(
         let mut window = daily_window(now, lane);
         if lane == Lane::History {
             window.end = cursor.unwrap_or(window.end).min(window.end);
-            window.start = (window.end - Duration::days(364)).max(NaiveDate::default());
+            window.start = (window.end - 364.days()).max(HISTORY_START);
         }
         let (gap, next_due) = planned_gap(conn, &pair, window, now)?;
         let Some(span) = gap else {
@@ -322,8 +330,28 @@ fn process_batch(
             summary.reason = "shutdown";
             break;
         }
-        summary.requests_attempted += 1;
         let result = fetch(&pair, span);
+        match result {
+            Err(CoingeckoError::Paced { retry_at }) => {
+                summary.retry_at = Some(retry_at);
+                summary.reason = "paced";
+                break;
+            }
+            Err(CoingeckoError::AccessRevoked) => {
+                summary.reason = "no_opt_in";
+                break;
+            }
+            Err(CoingeckoError::Cooldown { retry_at }) => {
+                summary.retry_at = Some(retry_at);
+                summary.reason = "rate_limited";
+                break;
+            }
+            Err(CoingeckoError::ScheduleUnavailable) => {
+                return Err(CoingeckoError::ScheduleUnavailable.into());
+            }
+            _ => {}
+        }
+        summary.requests_attempted += 1;
         let at = clock();
         partial_response |= save_outcome(summary, conn, &pair, span, now, at, result)?;
         summary.reason = if summary.retry_at.is_some() {
@@ -351,13 +379,13 @@ fn save_outcome(
     conn: &Connection,
     pair: &SharedPricePair,
     span: DateSpan,
-    requested_at: DateTime<Utc>,
-    at: DateTime<Utc>,
+    requested_at: Timestamp,
+    at: Timestamp,
     result: Result<CoingeckoMarketChartRangeResponse, CoingeckoError>,
 ) -> JobResult<bool> {
     match result {
         Ok(response) => {
-            let points = response.into_daily_prices_at(at.date_naive());
+            let points = response.into_daily_prices_at(crate::timestamps::utc_date(at));
             match points {
                 Ok(points) => {
                     let rows: Vec<_> = points
@@ -378,7 +406,7 @@ fn save_outcome(
                     summary.requests_succeeded += 1;
                     summary.rows_written +=
                         crate::db::prices_db::write_daily_points(conn, &rows, Some(pair))?;
-                    let today = at.date_naive();
+                    let today = crate::timestamps::utc_date(at);
                     let mut older = span;
                     if span.end == today && !rows.iter().any(|row| row.date_utc == today) {
                         // Today's 00:00 point may simply not be published yet.
@@ -390,20 +418,28 @@ fn save_outcome(
                             conn,
                             pair,
                             today_span,
-                            at.timestamp() + TODAY_RETRY_SECS,
+                            at.as_second() + TODAY_RETRY_SECS,
                             None,
                         )?;
-                        older.end = today - Duration::days(1);
+                        older.end = today - 1.day();
                     }
                     if older.start <= older.end
-                        && rows.len() as i64 != (older.end - older.start).num_days() + 1
+                        && rows.len() as i64 != i64::from((older.end - older.start).get_days()) + 1
                     {
-                        defer(conn, pair, older, at.timestamp() + PARTIAL_RETRY_SECS, None)?;
+                        defer(conn, pair, older, at.as_second() + PARTIAL_RETRY_SECS, None)?;
                     }
-                    return Ok(rows.len() as i64 != (span.end - span.start).num_days() + 1);
+                    return Ok(
+                        rows.len() as i64 != i64::from((span.end - span.start).get_days()) + 1
+                    );
                 }
-                Err(_) => defer(conn, pair, span, at.timestamp() + 300, None)?,
+                Err(_) => {
+                    summary.provider_failures += 1;
+                    defer(conn, pair, span, at.as_second() + 300, None)?;
+                }
             }
+        }
+        Err(CoingeckoError::ProviderCooldown { retry_at }) => {
+            summary.retry_at = Some(retry_at);
         }
         Err(err) if err.is_history_limit() => {
             summary.history_limit_responses += 1;
@@ -415,32 +451,29 @@ fn save_outcome(
                 conn,
                 pair,
                 DateSpan {
-                    start: NaiveDate::default(),
+                    start: HISTORY_START,
                     end,
                 },
-                at.timestamp() + 7 * 86400,
+                at.as_second() + 7 * 86400,
                 probe,
             )?;
         }
         Err(err) if is_coingecko_not_found(&err) => {
+            summary.provider_failures += 1;
             defer(
                 conn,
                 pair,
                 DateSpan {
-                    start: NaiveDate::default(),
-                    end: at.date_naive() + Duration::days(7),
+                    start: HISTORY_START,
+                    end: crate::timestamps::utc_date(at) + 7.days(),
                 },
-                at.timestamp() + 7 * 86400,
+                at.as_second() + 7 * 86400,
                 None,
             )?;
         }
-        Err(err) => {
-            if let Some(retry) = err.history_retry_at(at) {
-                store::set_public_retry_at(conn, retry)?;
-                summary.retry_at = Some(retry);
-            } else {
-                defer(conn, pair, span, at.timestamp() + 300, None)?;
-            }
+        Err(_) => {
+            summary.provider_failures += 1;
+            defer(conn, pair, span, at.as_second() + 300, None)?;
         }
     }
     Ok(false)

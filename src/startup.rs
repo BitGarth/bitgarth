@@ -27,7 +27,7 @@ pub(crate) fn check_app_database() -> Result<(), StartupFailure> {
 }
 
 pub(crate) fn report_app_database_failure(failure: &StartupFailure) {
-    let report = render_failure(failure, chrono::Utc::now(), crate::version::version());
+    let report = render_failure(failure, jiff::Timestamp::now(), crate::version::version());
     let _ = emit_failure(failure, &report, &mut io::stderr().lock());
 }
 
@@ -63,11 +63,7 @@ fn migration_line(label: &str, migration: &MigrationIdentity) -> String {
     )
 }
 
-fn render_failure(
-    failure: &StartupFailure,
-    timestamp: chrono::DateTime<chrono::Utc>,
-    build: &str,
-) -> String {
+fn render_failure(failure: &StartupFailure, timestamp: jiff::Timestamp, build: &str) -> String {
     let metadata = failure.error.app_initialization();
     let stage = metadata.map(|metadata| metadata.stage);
     let kind = metadata.map(|metadata| &metadata.kind);
@@ -106,7 +102,7 @@ fn render_failure(
         "BitGarth could not initialize its app database.\n\
          This report records the most recent failed start; it does not describe current health.\n\
          Time (UTC): {}\nBuild: {}\nStage: {stage}\nCategory: {category}\nProject directory: {}\nDatabase: {}\n",
-        timestamp.to_rfc3339(),
+        crate::timestamps::rfc3339(timestamp),
         bounded_field(build, 256),
         report_path(failure.project_root.as_deref()),
         report_path(failure.database_path.as_deref())

@@ -6,11 +6,13 @@
 
 #[cfg(feature = "server")]
 pub(crate) mod client;
+#[cfg(feature = "server")]
+pub(crate) mod pacing;
 
 #[cfg(feature = "server")]
 use crate::models::SimpleApiKey;
 #[cfg(any(feature = "server", test))]
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{Timestamp, civil::Date};
 #[cfg(any(feature = "server", test))]
 use rust_decimal::Decimal;
 
@@ -59,8 +61,8 @@ impl MarketPrice {
 #[cfg(any(feature = "server", test))]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CoinGeckoDailyPrice {
-    pub(crate) price_time: DateTime<Utc>,
-    pub(crate) date_utc: NaiveDate,
+    pub(crate) price_time: Timestamp,
+    pub(crate) date_utc: Date,
     pub(crate) price: MarketPrice,
 }
 
@@ -74,31 +76,30 @@ pub(crate) struct CoingeckoMarketChartRangeResponse {
 impl CoingeckoMarketChartRangeResponse {
     #[cfg(test)]
     pub(crate) fn into_daily_prices(self) -> Result<Vec<CoinGeckoDailyPrice>, String> {
-        self.into_daily_prices_at(NaiveDate::MAX)
+        self.into_daily_prices_at(Date::MAX)
     }
 
     pub(crate) fn into_daily_prices_at(
         self,
-        today: NaiveDate,
+        today: Date,
     ) -> Result<Vec<CoinGeckoDailyPrice>, String> {
         let mut prices = self.prices;
         prices.sort_by_key(|(millis, _)| *millis);
 
         let mut daily_prices = std::collections::BTreeMap::new();
         for (millis, raw_price) in prices {
-            let price_time = DateTime::<Utc>::from_timestamp_millis(millis)
-                .ok_or_else(|| format!("invalid CoinGecko price timestamp: {millis}"))?;
-            if price_time.date_naive() > today
-                || (price_time.date_naive() == today && price_time.time() != chrono::NaiveTime::MIN)
-            {
+            let price_time = Timestamp::from_millisecond(millis)
+                .map_err(|_| format!("invalid CoinGecko price timestamp: {millis}"))?;
+            let utc = jiff::tz::Offset::UTC.to_datetime(price_time);
+            if utc > today.at(0, 0, 0, 0) {
                 continue;
             }
             let price = MarketPrice::parse_json_raw(raw_price.get())?;
             daily_prices.insert(
-                price_time.date_naive(),
+                utc.date(),
                 CoinGeckoDailyPrice {
                     price_time,
-                    date_utc: price_time.date_naive(),
+                    date_utc: utc.date(),
                     price,
                 },
             );
@@ -243,10 +244,10 @@ mod tests {
     #[test]
     fn daily_price_boundary_type_is_constructible() {
         let price = MarketPrice(Decimal::from_str("12.34").expect("decimal"));
-        let price_time = DateTime::parse_from_rfc3339("2026-06-06T12:00:00Z")
-            .expect("timestamp")
-            .with_timezone(&Utc);
-        let date_utc = NaiveDate::from_ymd_opt(2026, 6, 6).expect("date");
+        let price_time = "2026-06-06T12:00:00Z"
+            .parse::<Timestamp>()
+            .expect("timestamp");
+        let date_utc = Date::new(2026, 6, 6).expect("date");
 
         let daily = CoinGeckoDailyPrice {
             price_time,
@@ -295,7 +296,7 @@ mod tests {
 
         assert_eq!(prices.len(), 2);
         assert_eq!(prices[0].date_utc.to_string(), "2024-06-09");
-        assert_eq!(prices[0].price_time.timestamp_millis(), 1_717_934_400_000);
+        assert_eq!(prices[0].price_time.as_millisecond(), 1_717_934_400_000);
         assert_eq!(prices[0].price.as_decimal().to_string(), "20.0");
         assert_eq!(prices[1].date_utc.to_string(), "2024-06-10");
         assert_eq!(prices[1].price.as_decimal().to_string(), "30.0");
@@ -304,7 +305,7 @@ mod tests {
     #[test]
     fn current_day_live_sample_cannot_replace_midnight() {
         let raw = r#"{"prices":[[1717891200000,10],[1717934400000,20]]}"#;
-        let today = NaiveDate::from_ymd_opt(2024, 6, 9).unwrap();
+        let today = Date::new(2024, 6, 9).unwrap();
         let response: CoingeckoMarketChartRangeResponse = serde_json::from_str(raw).unwrap();
         let rows = response.into_daily_prices_at(today).unwrap();
         assert_eq!(rows[0].price.as_decimal().to_string(), "10");

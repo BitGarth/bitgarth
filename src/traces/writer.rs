@@ -5,19 +5,19 @@ use super::har::{
     HarCache, HarContent, HarCreator, HarDocument, HarEntry, HarEntryExtensions, HarHeader, HarLog,
     HarPostData, HarRequest, HarResponse, HarTimings,
 };
-use chrono::{DateTime, Datelike, Timelike, Utc};
+use jiff::Timestamp;
 use std::path::{Path, PathBuf};
 
 /// All data needed to write a trace (passed from middleware to writer).
 pub(crate) struct TraceData {
     pub label: String,
     pub user_traces_dir: PathBuf,
-    pub req_timestamp: DateTime<Utc>,
+    pub req_timestamp: Timestamp,
     pub req_method: String,
     pub req_url: String,
     pub req_headers: Vec<(String, String)>,
     pub req_body: Option<Vec<u8>>,
-    pub rsp_timestamp: DateTime<Utc>,
+    pub rsp_timestamp: Timestamp,
     pub rsp_status: u16,
     pub rsp_status_text: String,
     pub rsp_headers: Vec<(String, String)>,
@@ -65,14 +65,15 @@ const REDACTED_VALUE: &str = "***REDACTED***";
 /// Format a timestamp as a filesystem-safe request ID with microsecond precision.
 ///
 /// Example: `"20260205T222252.758805Z"`
-pub(crate) fn format_request_id(timestamp: &DateTime<Utc>) -> String {
-    timestamp.format("%Y%m%dT%H%M%S%.6fZ").to_string()
+pub(crate) fn format_request_id(timestamp: &Timestamp) -> String {
+    timestamp.strftime("%Y%m%dT%H%M%S%.6fZ").to_string()
 }
 
 /// Build the trace directory path.
 ///
 /// `{user_traces_dir}/{year}/{month}/{day}/{hour}/`
-pub(crate) fn build_trace_dir(user_traces_dir: &Path, timestamp: &DateTime<Utc>) -> PathBuf {
+pub(crate) fn build_trace_dir(user_traces_dir: &Path, timestamp: &Timestamp) -> PathBuf {
+    let timestamp = jiff::tz::Offset::UTC.to_datetime(*timestamp);
     user_traces_dir
         .join(format!("{:04}", timestamp.year()))
         .join(format!("{:02}", timestamp.month()))
@@ -191,12 +192,12 @@ pub(crate) fn find_header_value<'a>(
 /// Headers are redacted in the HAR output. Body text is included as-is
 /// (or base64-encoded for non-UTF-8 content).
 pub(crate) struct HarDocumentInput<'a> {
-    pub req_timestamp: &'a DateTime<Utc>,
+    pub req_timestamp: &'a Timestamp,
     pub req_method: &'a str,
     pub req_url: &'a str,
     pub req_headers: &'a [(String, String)],
     pub req_body: Option<&'a [u8]>,
-    pub rsp_timestamp: &'a DateTime<Utc>,
+    pub rsp_timestamp: &'a Timestamp,
     pub rsp_status: u16,
     pub rsp_status_text: &'a str,
     pub rsp_headers: &'a [(String, String)],
@@ -205,7 +206,10 @@ pub(crate) struct HarDocumentInput<'a> {
 }
 
 pub(crate) fn build_har_document(input: HarDocumentInput<'_>) -> HarDocument {
-    let elapsed_ms = (*input.rsp_timestamp - *input.req_timestamp).num_milliseconds() as i32;
+    let elapsed_ms = input
+        .rsp_timestamp
+        .duration_since(*input.req_timestamp)
+        .as_millis() as i32;
 
     let redacted_req_headers = redact_headers(input.req_headers);
     let redacted_rsp_headers = redact_headers(input.rsp_headers);
@@ -273,9 +277,7 @@ pub(crate) fn build_har_document(input: HarDocumentInput<'_>) -> HarDocument {
             version: "1.2",
             creator: HarCreator::bitgarth(),
             entries: vec![HarEntry {
-                started_date_time: input
-                    .req_timestamp
-                    .to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+                started_date_time: input.req_timestamp.strftime("%FT%T%.6fZ").to_string(),
                 time: elapsed_ms,
                 request: HarRequest {
                     method: input.req_method.to_string(),
@@ -380,27 +382,22 @@ pub(crate) fn write_trace(data: TraceData) -> Result<(), std::io::Error> {
 mod tests {
     use super::*;
     use crate::models::UserId;
-    use chrono::TimeZone;
 
     #[test]
     fn test_format_request_id() {
-        let ts = Utc
-            .with_ymd_and_hms(2026, 2, 5, 22, 22, 52)
-            .unwrap()
-            .with_nanosecond(758_805_000)
-            .expect("valid nanoseconds");
+        let ts = "2026-02-05T22:22:52.758805Z".parse::<Timestamp>().unwrap();
         assert_eq!(format_request_id(&ts), "20260205T222252.758805Z");
     }
 
     #[test]
     fn test_format_request_id_zero_microseconds() {
-        let ts = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let ts = "2026-01-01T00:00:00Z".parse::<Timestamp>().unwrap();
         assert_eq!(format_request_id(&ts), "20260101T000000.000000Z");
     }
 
     #[test]
     fn test_build_trace_dir() {
-        let ts = Utc.with_ymd_and_hms(2026, 2, 5, 22, 0, 0).unwrap();
+        let ts = "2026-02-05T22:00:00Z".parse::<Timestamp>().unwrap();
         let user_id = UserId::new();
         let base_dir = PathBuf::from(format!("/data/users/{}/traces", user_id));
         let dir = build_trace_dir(&base_dir, &ts);
@@ -410,7 +407,7 @@ mod tests {
 
     #[test]
     fn test_build_trace_dir_single_digit_month() {
-        let ts = Utc.with_ymd_and_hms(2026, 1, 3, 9, 0, 0).unwrap();
+        let ts = "2026-01-03T09:00:00Z".parse::<Timestamp>().unwrap();
         let user_id = UserId::new();
         let base_dir = PathBuf::from(format!("/data/users/{}/traces", user_id));
         let dir = build_trace_dir(&base_dir, &ts);
@@ -602,7 +599,7 @@ mod tests {
             ("Content-Type".to_string(), "application/json".to_string()),
         ];
         let rsp_headers = vec![("Set-Cookie".to_string(), "session=abc".to_string())];
-        let ts = Utc.with_ymd_and_hms(2026, 2, 5, 22, 0, 0).unwrap();
+        let ts = "2026-02-05T22:00:00Z".parse::<Timestamp>().unwrap();
 
         let har = build_har_document(HarDocumentInput {
             req_timestamp: &ts,
@@ -649,7 +646,7 @@ mod tests {
 
     #[test]
     fn test_build_har_document_records_send_failure_metadata() {
-        let ts = Utc.with_ymd_and_hms(2026, 2, 5, 22, 0, 0).unwrap();
+        let ts = "2026-02-05T22:00:00Z".parse::<Timestamp>().unwrap();
 
         let har = build_har_document(HarDocumentInput {
             req_timestamp: &ts,
@@ -693,7 +690,7 @@ mod tests {
             std::env::temp_dir().join(format!("bitgarth_trace_test_{}", ulid::Ulid::new()));
         let user_id = UserId::new();
         let label = "test-service".to_string();
-        let ts = Utc.with_ymd_and_hms(2026, 3, 15, 14, 30, 0).unwrap();
+        let ts = "2026-03-15T14:30:00Z".parse::<Timestamp>().unwrap();
         let user_traces_dir = tmp_dir.join(format!("users/{}/traces", user_id));
 
         let data = TraceData {
@@ -756,7 +753,7 @@ mod tests {
             std::env::temp_dir().join(format!("bitgarth_trace_test_empty_{}", ulid::Ulid::new()));
         let user_id = UserId::new();
         let label = "test-service".to_string();
-        let ts = Utc.with_ymd_and_hms(2026, 3, 15, 14, 30, 0).unwrap();
+        let ts = "2026-03-15T14:30:00Z".parse::<Timestamp>().unwrap();
         let user_traces_dir = tmp_dir.join(format!("users/{}/traces", user_id));
 
         let data = TraceData {
@@ -801,7 +798,7 @@ mod tests {
             std::env::temp_dir().join(format!("bitgarth_trace_test_rsp_err_{}", ulid::Ulid::new()));
         let user_id = UserId::new();
         let label = "test-service".to_string();
-        let ts = Utc.with_ymd_and_hms(2026, 3, 15, 14, 30, 0).unwrap();
+        let ts = "2026-03-15T14:30:00Z".parse::<Timestamp>().unwrap();
         let user_traces_dir = tmp_dir.join(format!("users/{}/traces", user_id));
 
         let data = TraceData {
@@ -867,7 +864,7 @@ mod tests {
         ));
         let user_id = UserId::new();
         let label = "test-service".to_string();
-        let ts = Utc.with_ymd_and_hms(2026, 3, 15, 14, 30, 0).unwrap();
+        let ts = "2026-03-15T14:30:00Z".parse::<Timestamp>().unwrap();
         let user_traces_dir = tmp_dir.join(format!("users/{}/traces", user_id));
 
         let data = TraceData {

@@ -1,7 +1,5 @@
 use crate::report_dates::LocalReportDateRange;
-#[cfg(any(feature = "server", test))]
-use chrono::Months;
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -12,10 +10,10 @@ pub(crate) enum ReportAccessGate {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ReportAccessView {
-    pub(crate) requested_from: NaiveDate,
-    pub(crate) requested_to: NaiveDate,
-    pub(crate) effective_from: NaiveDate,
-    pub(crate) effective_to: NaiveDate,
+    pub(crate) requested_from: Date,
+    pub(crate) requested_to: Date,
+    pub(crate) effective_from: Date,
+    pub(crate) effective_to: Date,
     pub(crate) gate: ReportAccessGate,
     pub(crate) range_clamped: bool,
     pub(crate) can_edit_prices: bool,
@@ -50,7 +48,7 @@ pub(crate) struct ReportAccessDecision {
 #[cfg(any(feature = "server", test))]
 pub(crate) fn decide_report_access(
     requested_range: LocalReportDateRange,
-    today: NaiveDate,
+    today: Date,
     entitlements: ReportAccessEntitlements,
 ) -> ReportAccessDecision {
     let requested_from = requested_range.from();
@@ -70,7 +68,9 @@ pub(crate) fn decide_report_access(
         };
     }
 
-    let allowed_from = today.checked_sub_months(Months::new(9)).unwrap_or(today);
+    let allowed_from = today
+        .checked_sub(jiff::Span::new().months(9))
+        .unwrap_or(today);
     let mut effective_from = requested_from.max(allowed_from);
     let mut effective_to = requested_to.min(today);
 
@@ -98,11 +98,11 @@ mod tests {
 
     use super::*;
 
-    fn date(year: i32, month: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(year, month, day).expect("valid date")
+    fn date(year: i16, month: i8, day: i8) -> Date {
+        Date::new(year, month, day).expect("valid date")
     }
 
-    fn range(from: NaiveDate, to: NaiveDate) -> LocalReportDateRange {
+    fn range(from: Date, to: Date) -> LocalReportDateRange {
         LocalReportDateRange::new(from, to).expect("valid range")
     }
 

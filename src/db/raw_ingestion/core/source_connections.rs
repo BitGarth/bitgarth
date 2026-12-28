@@ -1,6 +1,6 @@
 use crate::db::error::DbError;
 use crate::wallets::{DigitalAssetAddressId, Network, SyncedAssetId};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 
 use super::ids::SourceConnectionId;
@@ -33,10 +33,10 @@ pub(crate) fn ensure_source_connection_for_address_tx(
     asset_id: SyncedAssetId,
     network: Network,
     normalized_source_key: &str,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<SourceConnectionId, DbError> {
     let integration = integration_for_asset(asset_id)?;
-    let timestamp = now.to_rfc3339();
+    let timestamp = crate::timestamps::rfc3339(now);
     let existing_id = tx
         .query_row(
             "SELECT id
@@ -107,9 +107,9 @@ pub(crate) fn ensure_source_connection_for_address_tx(
 pub(crate) fn deactivate_source_connection_for_address_tx(
     tx: &rusqlite::Transaction<'_>,
     address_id: DigitalAssetAddressId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), DbError> {
-    let timestamp = now.to_rfc3339();
+    let timestamp = crate::timestamps::rfc3339(now);
     tx.execute(
         "UPDATE source_connections
          SET status = ?1,

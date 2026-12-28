@@ -3,9 +3,12 @@ use crate::backend::{
     ApprovePairingRequest, DenyPairingRequest, PairedClientView, PairingReviewResponse,
     approve_pairing, deny_pairing, list_paired_clients, review_pairing,
 };
-use chrono::{DateTime, Utc};
+use crate::models::UserTimezone;
+use crate::settings::SettingsState;
+use crate::timezone::format_timestamp;
 use dioxus::document::eval;
 use dioxus::prelude::*;
+use jiff::Timestamp;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PairingPageState {
@@ -26,7 +29,7 @@ enum PairingCompletionDecision {
 fn pairing_completion_decision(
     pairing_id: &str,
     expires_at: &str,
-    now: DateTime<Utc>,
+    now: Timestamp,
     clients: &[PairedClientView],
 ) -> Result<PairingCompletionDecision, ()> {
     if clients.iter().any(|client| {
@@ -34,16 +37,15 @@ fn pairing_completion_decision(
             && client.revoked_at.is_none()
             && match client.expires_at.as_deref() {
                 None => true,
-                Some(expires_at) => DateTime::parse_from_rfc3339(expires_at)
-                    .is_ok_and(|expires_at| expires_at.with_timezone(&Utc) > now),
+                Some(expires_at) => expires_at
+                    .parse::<Timestamp>()
+                    .is_ok_and(|expires_at| expires_at > now),
             }
     }) {
         return Ok(PairingCompletionDecision::Succeeded);
     }
 
-    let expires_at = DateTime::parse_from_rfc3339(expires_at)
-        .map_err(|_| ())?
-        .with_timezone(&Utc);
+    let expires_at = expires_at.parse::<Timestamp>().map_err(|_| ())?;
     Ok(if now >= expires_at {
         PairingCompletionDecision::NotConfirmed
     } else {
@@ -78,8 +80,26 @@ fn describe_requested_access(permissions: &[String]) -> Option<RequestedAccess> 
     })
 }
 
+fn client_expiry(input: &str, timezone: UserTimezone) -> Result<Option<Timestamp>, &'static str> {
+    if input.is_empty() {
+        return Ok(None);
+    }
+    let local = jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M", input)
+        .map_err(|_| "Enter a valid expiry date and time.")?;
+    // Never guess which instant grants access during a clock change.
+    timezone
+        .zone()
+        .to_ambiguous_timestamp(local)
+        .unambiguous()
+        .map(Some)
+        .map_err(|_| "This local time is skipped or occurs twice. Choose another expiry time.")
+}
+
 #[component]
 pub fn PairingApproval(code: Option<String>) -> Element {
+    let settings = use_context::<SettingsState>();
+    let timezone = (settings.timezone)();
+    let date_format = (settings.date_time_format)();
     let mut code_matches = use_signal(|| false);
     let mut expires_at = use_signal(String::new);
     let mut page_state = use_signal(|| PairingPageState::Review);
@@ -165,9 +185,15 @@ pub fn PairingApproval(code: Option<String>) -> Element {
                                     if action_in_flight() {
                                         return;
                                     }
+                                    let expiry = match client_expiry(&expires_at(), timezone) {
+                                        Ok(expiry) => expiry,
+                                        Err(message) => {
+                                            action_error.set(Some(message.to_owned()));
+                                            return;
+                                        }
+                                    };
                                     action_error.set(None);
                                     action_in_flight.set(true);
-                                    let expiry = expires_at();
                                     let pairing_id = approve_pairing_id.clone();
                                     let pairing_expires_at = approve_pairing_expires_at.clone();
                                     let request = ApprovePairingRequest {
@@ -175,7 +201,7 @@ pub fn PairingApproval(code: Option<String>) -> Element {
                                         code: approve_code.clone(),
                                         permissions: approve_permissions.clone(),
                                         code_matches: code_matches(),
-                                        expires_at: (!expiry.is_empty()).then(|| format!("{expiry}:00Z")),
+                                        expires_at: expiry.map(|at| at.to_string()),
                                     };
                                     spawn(async move {
                                         match approve_pairing(request).await {
@@ -202,7 +228,7 @@ pub fn PairingApproval(code: Option<String>) -> Element {
                                                     match pairing_completion_decision(
                                                         &pairing_id,
                                                         &pairing_expires_at,
-                                                        Utc::now(),
+                                                        Timestamp::now(),
                                                         &clients,
                                                     ) {
                                                         Ok(PairingCompletionDecision::Succeeded) => {
@@ -241,7 +267,7 @@ pub fn PairingApproval(code: Option<String>) -> Element {
                                 },
                                 div { class: "form-group",
                                     label { class: "form-label", r#for: "pairing-expiry",
-                                        "Client expiry (UTC, optional)"
+                                        "Client expiry ({timezone}, optional)"
                                     }
                                     input {
                                         id: "pairing-expiry",
@@ -250,7 +276,11 @@ pub fn PairingApproval(code: Option<String>) -> Element {
                                         value: "{expires_at}",
                                         onchange: move |event| expires_at.set(event.value()),
                                     }
-                                    p { class: "form-hint", "Leave empty for Never (valid until revoked)." }
+                                    if let Ok(Some(at)) = client_expiry(&expires_at(), timezone) {
+                                        p { class: "form-hint", "Expires {format_timestamp(&at, timezone, date_format)}" }
+                                    } else if expires_at().is_empty() {
+                                        p { class: "form-hint", "Leave empty for Never (valid until revoked)." }
+                                    }
                                 }
                                 label { class: "checkbox",
                                     input {
@@ -351,6 +381,22 @@ mod tests {
     }
 
     #[test]
+    fn expiry_resolves_the_selected_zone_and_rejects_gaps_and_folds() {
+        let zone = "America/New_York".parse().unwrap();
+        assert_eq!(client_expiry("", zone), Ok(None));
+        assert_eq!(
+            client_expiry("2026-07-01T22:15", zone)
+                .unwrap()
+                .unwrap()
+                .to_string(),
+            "2026-07-02T02:15:00Z"
+        );
+        assert!(client_expiry("2026-03-08T02:30", zone).is_err());
+        assert!(client_expiry("2026-11-01T01:30", zone).is_err());
+        assert!(client_expiry("invalid", zone).is_err());
+    }
+
+    #[test]
     fn requested_access_copy_matches_each_permission() {
         assert!(describe_requested_access(&["unknown".to_owned()]).is_none());
         assert_eq!(
@@ -369,12 +415,12 @@ mod tests {
 
     #[test]
     fn pairing_completion_uses_capability_id_and_deadline() {
-        let before = DateTime::parse_from_rfc3339("2026-08-09T12:09:59Z")
-            .expect("valid test timestamp")
-            .with_timezone(&Utc);
-        let at_expiry = DateTime::parse_from_rfc3339("2026-08-09T12:10:00Z")
-            .expect("valid test timestamp")
-            .with_timezone(&Utc);
+        let before = "2026-08-09T12:09:59Z"
+            .parse::<Timestamp>()
+            .expect("valid test timestamp");
+        let at_expiry = "2026-08-09T12:10:00Z"
+            .parse::<Timestamp>()
+            .expect("valid test timestamp");
         let expires_at = "2026-08-09T12:10:00Z";
 
         assert_eq!(
@@ -398,9 +444,9 @@ mod tests {
 
     #[test]
     fn pairing_completion_requires_an_active_matching_client() {
-        let now = DateTime::parse_from_rfc3339("2026-08-09T12:05:00Z")
-            .expect("valid test timestamp")
-            .with_timezone(&Utc);
+        let now = "2026-08-09T12:05:00Z"
+            .parse::<Timestamp>()
+            .expect("valid test timestamp");
         let pairing_expires_at = "2026-08-09T12:10:00Z";
 
         let mut revoked = paired_client("wanted");

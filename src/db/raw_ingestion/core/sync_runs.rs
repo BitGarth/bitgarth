@@ -6,7 +6,7 @@ use crate::db::sqlite_config::{
 use crate::db::user_db::with_user_db_mut;
 use crate::models::{SyncHistoryRetentionDays, UserId};
 use crate::wallets::{DigitalAssetAddressId, Network, SyncedAssetId};
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration as Duration, Timestamp};
 use rusqlite::params;
 
 use super::ids::{SourceConnectionId, SyncRunId};
@@ -20,7 +20,7 @@ pub(crate) struct StartSyncRunRequest {
     pub(crate) asset_id: SyncedAssetId,
     pub(crate) network: Network,
     pub(crate) trigger_kind: SyncRunTriggerKind,
-    pub(crate) started_at: DateTime<Utc>,
+    pub(crate) started_at: Timestamp,
     pub(crate) summary_json: Option<OpaqueJsonText>,
 }
 
@@ -34,7 +34,7 @@ pub(crate) struct StartedSyncRun {
 pub(crate) struct CompleteSyncRunRequest {
     pub(crate) sync_run_id: SyncRunId,
     pub(crate) status: SyncRunStatus,
-    pub(crate) completed_at: DateTime<Utc>,
+    pub(crate) completed_at: Timestamp,
     pub(crate) summary_json: Option<OpaqueJsonText>,
 }
 
@@ -80,7 +80,7 @@ pub(crate) fn start_sync_run(
             request.network,
             request.scope_address_id,
         )?;
-        let started_at = request.started_at.to_rfc3339();
+        let started_at = crate::timestamps::rfc3339(request.started_at);
         conn.execute(
             "INSERT INTO sync_runs
              (id, integration, scope_kind, scope_address_id, source_connection_id, asset_id, network, trigger_kind, status, started_at, completed_at, summary_json, created_at, updated_at)
@@ -131,9 +131,9 @@ pub(crate) fn complete_sync_run(
                  WHERE id = ?5",
                 params![
                     request.status.as_db_value(),
-                    request.completed_at.to_rfc3339(),
+                    crate::timestamps::rfc3339(request.completed_at),
                     request.summary_json.as_ref().map(OpaqueJsonText::as_str),
-                    request.completed_at.to_rfc3339(),
+                    crate::timestamps::rfc3339(request.completed_at),
                     request.sync_run_id.to_string(),
                 ],
             )
@@ -154,7 +154,7 @@ pub(super) struct SyncRunRetentionCandidate {
     pub(super) sync_run_id: String,
     pub(super) source_connection_id: String,
     pub(super) status: SyncRunStatus,
-    pub(super) age_anchor: DateTime<Utc>,
+    pub(super) age_anchor: Timestamp,
 }
 
 fn parse_sync_run_status(value: &str) -> Result<SyncRunStatus, DbError> {
@@ -236,8 +236,8 @@ fn load_sync_run_retention_candidates_tx(
 
 pub(super) fn select_prunable_sync_run_ids(
     candidates: &[SyncRunRetentionCandidate],
-    successful_cutoff: DateTime<Utc>,
-    failure_cutoff: DateTime<Utc>,
+    successful_cutoff: Timestamp,
+    failure_cutoff: Timestamp,
 ) -> Vec<String> {
     candidates
         .iter()
@@ -404,11 +404,12 @@ fn finalize_cleanup_report(
 
 pub(crate) fn cleanup_raw_sync_history_with_compaction(
     user_id: UserId,
-    completed_at: DateTime<Utc>,
+    completed_at: Timestamp,
     retention_days: SyncHistoryRetentionDays,
 ) -> Result<RawSyncHistoryCleanupReport, DbError> {
-    let successful_cutoff = completed_at - Duration::days(i64::from(retention_days.value()));
-    let failure_cutoff = completed_at - Duration::hours(24);
+    let successful_cutoff =
+        completed_at - Duration::from_hours(24 * i64::from(retention_days.value()));
+    let failure_cutoff = completed_at - Duration::from_hours(24);
 
     with_user_db_mut(user_id, |conn| {
         let auto_vacuum_mode = load_auto_vacuum_mode(
@@ -524,7 +525,7 @@ pub(crate) fn cleanup_raw_sync_history_with_compaction(
 #[cfg(all(test, feature = "db-tests"))]
 pub(super) fn cleanup_raw_sync_history(
     user_id: UserId,
-    completed_at: DateTime<Utc>,
+    completed_at: Timestamp,
     retention_days: SyncHistoryRetentionDays,
 ) -> Result<RawSyncHistoryCleanupStats, DbError> {
     cleanup_raw_sync_history_with_compaction(user_id, completed_at, retention_days)

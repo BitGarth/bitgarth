@@ -5,7 +5,7 @@ use crate::ethereum::{EthAddress, RawEthAddress};
 use crate::models::UserId;
 use crate::transactions::TxHash;
 use crate::wallets::{DigitalAssetAddressId, Network, SyncedAssetId};
-use chrono::{DateTime, TimeZone, Utc};
+use jiff::Timestamp;
 use rusqlite::params;
 
 pub(super) fn sample_txid(suffix_hex: &str) -> TxHash {
@@ -26,8 +26,8 @@ pub(super) fn sample_eth_address(last_hex: &str) -> EthAddress {
 
 pub(super) fn insert_test_address(user_id: UserId, address_id: DigitalAssetAddressId) {
     let result: Result<(), DbError> = with_user_db_mut(user_id, |conn| {
-        let inserted_at = Utc::now();
-        let now = inserted_at.to_rfc3339();
+        let inserted_at = Timestamp::now();
+        let now = crate::timestamps::rfc3339(inserted_at);
         let tx = conn
             .transaction()
             .map_err(|err| DbError::new(format!("Failed to start test address tx: {err}")))?;
@@ -72,8 +72,8 @@ pub(super) fn insert_test_eth_address(
     address: &EthAddress,
 ) {
     let result: Result<(), DbError> = with_user_db_mut(user_id, |conn| {
-        let inserted_at = Utc::now();
-        let now = inserted_at.to_rfc3339();
+        let inserted_at = Timestamp::now();
+        let now = crate::timestamps::rfc3339(inserted_at);
         let tx = conn
             .transaction()
             .map_err(|err| DbError::new(format!("Failed to start test eth address tx: {err}")))?;
@@ -125,7 +125,7 @@ pub(super) fn start_etherscan_sync_run(
             asset_id: SyncedAssetId::Ethereum,
             network: Network::Mainnet,
             trigger_kind: SyncRunTriggerKind::Manual,
-            started_at: Utc::now(),
+            started_at: Timestamp::now(),
             summary_json: None,
         },
     )
@@ -150,7 +150,7 @@ pub(super) fn record_test_observation_set(
     source_connection_id: SourceConnectionId,
     grouping_kind: RawObservationSetGroupingKind,
     grouping_metadata_json: &str,
-    observed_at: DateTime<Utc>,
+    observed_at: Timestamp,
 ) -> RecordedRawObservationSet {
     record_raw_observation_set(
         user_id,
@@ -168,16 +168,11 @@ pub(super) fn record_test_observation_set(
     .expect("raw observation set should insert")
 }
 
-pub(super) fn utc_dt(
-    year: i32,
-    month: u32,
-    day: u32,
-    hour: u32,
-    minute: u32,
-    second: u32,
-) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(year, month, day, hour, minute, second)
-        .single()
+pub(super) fn utc_dt(year: i16, month: i8, day: i8, hour: i8, minute: i8, second: i8) -> Timestamp {
+    jiff::tz::Offset::UTC
+        .to_timestamp(jiff::civil::datetime(
+            year, month, day, hour, minute, second, 0,
+        ))
         .expect("valid UTC datetime")
 }
 
@@ -185,7 +180,7 @@ pub(super) fn cleanup_candidate(
     sync_run_id: &str,
     source_connection_id: &str,
     status: SyncRunStatus,
-    age_anchor: DateTime<Utc>,
+    age_anchor: Timestamp,
 ) -> SyncRunRetentionCandidate {
     SyncRunRetentionCandidate {
         sync_run_id: sync_run_id.to_string(),
@@ -244,7 +239,7 @@ pub(super) fn create_old_failure_run_with_large_request_attempts(
                 page_cursor: None,
                 page_kind: MempoolPageKind::FirstPage,
                 attempted_at: utc_dt(2026, 3, 2, 0, 0, 0)
-                    + chrono::Duration::seconds(attempt_offset_seconds),
+                    + jiff::SignedDuration::from_secs(attempt_offset_seconds),
                 outcome: RequestAttemptOutcome::HttpResponse(RequestAttemptHttpResponse {
                     http_status_code: HttpStatusCode::try_new(429).expect("http status"),
                     response_headers_json: None,

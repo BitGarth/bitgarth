@@ -3,7 +3,7 @@
 use super::error::DbError;
 use super::user_db::{with_user_db, with_user_db_mut};
 use crate::models::{ApiKeyProvider, SimpleApiKey, UserId};
-use chrono::Utc;
+use jiff::Timestamp;
 
 pub(crate) fn load_api_key(
     user_id: UserId,
@@ -77,7 +77,7 @@ pub(crate) fn save_api_key(
     provider: ApiKeyProvider,
     api_key: &SimpleApiKey,
 ) -> Result<(), DbError> {
-    let now = Utc::now().to_rfc3339();
+    let now = crate::timestamps::rfc3339(Timestamp::now());
     with_user_db_mut(user_id, |conn| {
         conn.execute(
             "INSERT INTO api_keys (provider, api_key, created_at, updated_at)
@@ -184,7 +184,7 @@ mod tests {
         let user_id = unique_user_id();
         setup_test_user(user_id);
 
-        let now = Utc::now().to_rfc3339();
+        let now = crate::timestamps::rfc3339(Timestamp::now());
         with_user_db_mut(user_id, |conn| {
             conn.execute(
                 "INSERT INTO api_keys (provider, api_key, created_at, updated_at)
