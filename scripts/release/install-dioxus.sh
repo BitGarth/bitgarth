@@ -24,9 +24,14 @@ if [[ "${digest%% *}" != "$sha256" ]]; then
   exit 1
 fi
 
-binary=dx
-if [[ "$target" == *-windows-msvc ]]; then binary=dx.exe; fi
-unzip -q "$archive" "$binary" -d "$work_dir"
+if [[ "$target" == *-windows-msvc ]]; then
+  # Git Bash on Windows runners does not always include unzip.
+  binary=dx.exe
+  python -m zipfile -e "$archive" "$work_dir"
+else
+  binary=dx
+  unzip -q "$archive" "$binary" -d "$work_dir"
+fi
 bin_dir="${CARGO_HOME:-$HOME/.cargo}/bin"
 mkdir -p "$bin_dir"
 install -m 755 "$work_dir/$binary" "$bin_dir/$binary"
