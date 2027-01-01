@@ -8,15 +8,21 @@ use serde_json::Value;
 
 use crate::args::GlobalArgs;
 use crate::client::{BitGarthClient, ClientError, ServerOrigin};
-use crate::profiles::{Profile, ProfileError, ProfileStore};
+use crate::profiles::{Profile, ProfileError, ProfileSelectionError, ProfileStore};
 
 pub(crate) struct Context {
     global: GlobalArgs,
+    explicit_profile: bool,
+    terminal: bool,
 }
 
 impl Context {
-    pub(crate) fn new(global: GlobalArgs) -> Self {
-        Self { global }
+    pub(crate) fn new(global: GlobalArgs, explicit_profile: bool, terminal: bool) -> Self {
+        Self {
+            global,
+            explicit_profile,
+            terminal,
+        }
     }
 
     pub(crate) fn json(&self) -> bool {
@@ -29,11 +35,49 @@ impl Context {
 
     /// Connect using the selected saved login.
     pub(crate) fn session(&self) -> Result<Session, CliError> {
+        self.selected_session(false)
+    }
+
+    /// Require an explicit logout target when more than one profile is saved.
+    pub(crate) fn logout_session(&self) -> Result<Session, CliError> {
+        self.selected_session(true)
+    }
+
+    fn selected_session(&self, logout: bool) -> Result<Session, CliError> {
         let store = ProfileStore::load()?;
+        if logout && !self.explicit_profile && store.profiles().len() > 1 {
+            return Err(self.selection_error(&store, ProfileSelectionError::Multiple, logout));
+        }
         let profile = store
             .into_selected(self.profile_name())
-            .map_err(|error| CliError::NotLoggedIn(error.to_string()))?;
+            .map_err(|(reason, store)| self.selection_error(&store, reason, logout))?;
         Session::connect(profile)
+    }
+
+    fn selection_error(
+        &self,
+        store: &ProfileStore,
+        reason: ProfileSelectionError,
+        logout: bool,
+    ) -> CliError {
+        let selector = if reason == ProfileSelectionError::Unknown
+            && (self.terminal || self.explicit_profile)
+        {
+            self.global.profile.clone()
+        } else {
+            None
+        };
+        let choices = if self.terminal {
+            store.choice_lines()
+        } else {
+            Vec::new()
+        };
+        CliError::ProfileSelection {
+            reason,
+            selector,
+            choices,
+            logout,
+        }
     }
 
     /// Print a JSON value to stdout, pretty and newline-terminated.
@@ -126,8 +170,24 @@ pub(crate) fn decode<T: DeserializeOwned>(value: Value) -> Result<T, CliError> {
 pub(crate) enum CliError {
     /// Invalid arguments or input; exit code 2.
     Usage(String),
-    /// No usable saved login; exit code 4.
-    NotLoggedIn(String),
+    Unmatched {
+        selector: String,
+        noun: &'static str,
+        list_command: &'static str,
+    },
+    Ambiguous {
+        selector: String,
+        noun: &'static str,
+        choices: Vec<String>,
+        list_command: &'static str,
+    },
+    /// No usable saved login, or a required logout selector was omitted.
+    ProfileSelection {
+        reason: ProfileSelectionError,
+        selector: Option<String>,
+        choices: Vec<String>,
+        logout: bool,
+    },
     /// The server rejected the Client Key; exit code 4.
     Unauthorized {
         profile: String,
@@ -153,8 +213,15 @@ pub(crate) enum CliError {
 impl CliError {
     pub(crate) fn exit_code(&self) -> i32 {
         match self {
-            Self::Usage(_) => 2,
-            Self::NotLoggedIn(_) | Self::Unauthorized { .. } | Self::Denied { .. } => 4,
+            Self::Usage(_)
+            | Self::Unmatched { .. }
+            | Self::Ambiguous { .. }
+            | Self::ProfileSelection {
+                reason: ProfileSelectionError::Multiple,
+                logout: true,
+                ..
+            } => 2,
+            Self::ProfileSelection { .. } | Self::Unauthorized { .. } | Self::Denied { .. } => 4,
             Self::Api { .. } | Self::Failed(_) | Self::Cancelled => 1,
         }
     }
@@ -166,11 +233,35 @@ impl CliError {
         }
     }
 
+    pub(crate) fn choices(&self) -> &[String] {
+        match self {
+            Self::ProfileSelection { choices, .. } | Self::Ambiguous { choices, .. } => choices,
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn usage(&self) -> Option<&'static str> {
+        match self {
+            Self::ProfileSelection {
+                reason: ProfileSelectionError::Empty,
+                ..
+            } => None,
+            Self::ProfileSelection { logout: true, .. } => {
+                Some("bitgarth auth logout --profile <NAME>")
+            }
+            Self::ProfileSelection { .. } => Some("bitgarth --profile <NAME> <COMMAND>"),
+            _ => None,
+        }
+    }
+
     pub(crate) fn hint(&self) -> Option<String> {
         match self {
-            Self::NotLoggedIn(_) => {
+            Self::ProfileSelection { reason: ProfileSelectionError::Empty, .. } => {
                 Some("Pair this computer with `bitgarth auth login <URL>`; see `bitgarth auth login --help`.".to_owned())
             }
+            Self::ProfileSelection { .. } => Some("List saved profiles with `bitgarth auth status`.".to_owned()),
+            Self::Unmatched { list_command, .. } => Some(format!("See `{list_command}`.")),
+            Self::Ambiguous { list_command, .. } => Some(format!("Use the ID from `{list_command}`.")),
             Self::Unauthorized { profile } => Some(format!(
                 "Log in again with `bitgarth auth logout --local-only --profile {profile}` followed by `bitgarth auth login`."
             )),
@@ -204,9 +295,19 @@ impl CliError {
 impl fmt::Display for CliError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Usage(message) | Self::NotLoggedIn(message) | Self::Failed(message) => {
-                formatter.write_str(message)
+            Self::Usage(message) | Self::Failed(message) => formatter.write_str(message),
+            Self::Unmatched { selector, noun, .. } => {
+                write!(formatter, "no {noun} matches \"{selector}\"")
             }
+            Self::Ambiguous { selector, noun, .. } => {
+                write!(formatter, "\"{selector}\" matches several {noun}s")
+            }
+            Self::ProfileSelection {
+                reason, selector, ..
+            } => match selector {
+                Some(selector) => write!(formatter, "{reason}: {selector}"),
+                None => reason.fmt(formatter),
+            },
             Self::Unauthorized { profile } => write!(
                 formatter,
                 "The server no longer accepts profile {profile}: it was revoked, expired, or its account was deleted."
@@ -234,5 +335,45 @@ impl From<ProfileError> for CliError {
 impl From<std::io::Error> for CliError {
     fn from(error: std::io::Error) -> Self {
         Self::Failed(format!("terminal I/O failed: {error}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Context, GlobalArgs, ProfileSelectionError, ProfileStore};
+    use crate::profiles::{Profile, SecretClientKey};
+
+    #[test]
+    fn logout_selection_only_shows_profile_choices_on_terminal_stderr()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = ProfileStore::empty();
+        for name in ["work", "home"] {
+            store.insert(Profile::new(
+                name.to_owned(),
+                url::Url::parse("https://example.com/")?,
+                name.to_owned(),
+                SecretClientKey::from_bytes(&[0; 32]),
+                "full",
+                false,
+            )?)?;
+        }
+        assert!(store.set_default("home"));
+        for terminal in [false, true] {
+            let context = Context::new(
+                GlobalArgs {
+                    json: true,
+                    profile: None,
+                },
+                false,
+                terminal,
+            );
+            let error = context.selection_error(&store, ProfileSelectionError::Multiple, true);
+            if terminal {
+                assert_eq!(error.choices(), ["home (default)", "work"]);
+            } else {
+                assert!(error.choices().is_empty());
+            }
+        }
+        Ok(())
     }
 }

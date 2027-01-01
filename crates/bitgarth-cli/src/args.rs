@@ -1,5 +1,9 @@
+use std::ffi::{OsStr, OsString};
+use std::path::PathBuf;
+
 use clap::builder::styling::{AnsiColor, Effects, Styles};
-use clap::{Args as ClapArgs, Parser, Subcommand, ValueEnum};
+use clap::error::ErrorKind;
+use clap::{Args as ClapArgs, CommandFactory as _, Parser, Subcommand, ValueEnum};
 
 const STYLES: Styles = Styles::styled()
     .header(AnsiColor::Green.on_default().effects(Effects::BOLD))
@@ -18,18 +22,20 @@ const ROOT_AFTER_HELP: &str = "\
   bitgarth settings set price-fetching on          Show values using CoinGecko prices
 
 \x1b[1;32mFor scripts and AI agents:\x1b[0m
-  • Add --json to any command for complete, machine-readable output on stdout.
-    Progress, prompts and warnings go to stderr.
+  • Use --json for machine-readable output. For commands that save a file,
+    --json prints a summary on stdout with the saved path in the file field.
+    Saved paths, progress, prompts and warnings go to stderr.
   • Commands never prompt when stdin is not a terminal; pass --yes to confirm
     deletions and pipe secrets on stdin (see `bitgarth secret set --help`).
   • Wallets and accounts can be named by ID, unique ID prefix, or exact name.
+    When a selection is missing, personal choices appear only on terminal stderr.
   • `bitgarth api` sends raw requests to the /api/v1 endpoints.
 
 \x1b[1;32mExit codes:\x1b[0m
   0 success   1 failure   2 invalid usage   4 not logged in or access denied
 
 \x1b[1;32mEnvironment:\x1b[0m
-  BITGARTH_PROFILE   Profile to use, like --profile
+  BITGARTH_PROFILE   Profile to use. Logout with multiple saved profiles requires --profile.
   NO_COLOR           Disable colored output";
 
 /// Track your crypto portfolio on BitGarth from the command line.
@@ -45,27 +51,49 @@ const ROOT_AFTER_HELP: &str = "\
     disable_help_subcommand = true
 )]
 pub(crate) struct Args {
-    #[command(flatten)]
-    pub(crate) global: GlobalArgs,
+    /// Saved login to use (see `bitgarth auth status`)
+    #[arg(long, global = true, env = "BITGARTH_PROFILE", hide_env_values = true)]
+    profile: Option<OsString>,
+
+    /// Print machine-readable JSON on stdout (a summary for file saves)
+    #[arg(long, global = true)]
+    json: bool,
 
     #[command(subcommand)]
-    pub(crate) command: Command,
+    command: Command,
 }
 
-#[derive(ClapArgs, Clone)]
-pub(crate) struct GlobalArgs {
-    /// Saved login to use (see `bitgarth auth status`)
-    #[arg(
-        long,
-        global = true,
-        env = "BITGARTH_PROFILE",
-        value_parser = parse_profile_name
-    )]
-    pub(crate) profile: Option<String>,
+impl Args {
+    pub(crate) fn into_command(self) -> Result<(GlobalArgs, Command), clap::Error> {
+        // Validate after Clap resolves the global flag across nested commands.
+        let global =
+            GlobalArgs::from_raw(self.profile.as_deref(), self.json).map_err(|reason| {
+                Self::command().error(
+                    ErrorKind::ValueValidation,
+                    format!("invalid --profile value: {reason}"),
+                )
+            })?;
+        Ok((global, self.command))
+    }
+}
 
-    /// Print complete machine-readable JSON instead of formatted output
-    #[arg(long, global = true)]
+pub(crate) struct GlobalArgs {
+    pub(crate) profile: Option<String>,
     pub(crate) json: bool,
+}
+
+impl GlobalArgs {
+    pub(crate) fn from_raw(profile: Option<&OsStr>, json: bool) -> Result<Self, String> {
+        let profile = profile
+            .map(|name| {
+                let name = name
+                    .to_str()
+                    .ok_or_else(|| "profile name must be valid UTF-8".to_owned())?;
+                parse_profile_name(name)
+            })
+            .transpose()?;
+        Ok(Self { profile, json })
+    }
 }
 
 #[derive(Subcommand)]
@@ -118,9 +146,9 @@ Examples:
     #[command(subcommand, visible_alias = "secrets", display_order = 10)]
     Secret(SecretCommand),
 
-    /// Export wallet records to a new password-encrypted ZIP
+    /// Export encrypted wallet records or plaintext Bitcoin transactions
     #[command(subcommand)]
-    Export(WalletDataCommand),
+    Export(ExportCommand),
 
     /// Import wallet records from a password-encrypted ZIP
     #[command(subcommand)]
@@ -130,7 +158,10 @@ Examples:
     #[command(
         display_order = 11,
         after_help = "\
-The path is relative to /api/v1/. The response is printed as JSON.
+The path is relative to /api/v1/. The response goes to stdout by default.
+Use -o/--output to save it to a new plaintext file and report the path on stderr.
+An existing directory gets response.json, or response.txt with --query.
+With --output and --json, stdout contains only the saved path in a JSON object.
 
 Endpoints:
   GET    me, wallets, wallets/{id}/report, reports/holdings, sync, settings,
@@ -148,6 +179,7 @@ Endpoints:
 Examples:
   bitgarth api me
   bitgarth api wallets -q '.wallets[].label'
+  bitgarth api wallets -o ./wallets.json
   bitgarth api -X PATCH wallets/01J… -f label='Cold storage'
   echo '{\"value\": \"EUR\"}' | bitgarth api -X PUT settings/currency --input -"
     )]
@@ -155,19 +187,102 @@ Examples:
 }
 
 #[derive(Subcommand)]
+pub(crate) enum ExportCommand {
+    /// Export wallet records to a new password-encrypted ZIP
+    #[command(
+        override_usage = "bitgarth export wallet-data [OPTIONS] [--output <PATH>]",
+        after_help = "Use a full-access profile. Enter the archive password at the prompt, or pipe one line on stdin.
+Without --output, save bitgarth-walletdata-YYYY-MM-DD.zip in the current directory using the local date.
+An existing directory gets the same generated name. Choose a new file if the destination already exists.
+The saved path goes to stderr. With --json, stdout contains the path and archive summary.
+
+  bitgarth export wallet-data -o backup.zip"
+    )]
+    WalletData {
+        /// Destination file or existing directory
+        #[arg(short, long, value_name = "PATH")]
+        output: Option<std::path::PathBuf>,
+    },
+
+    /// Export an account's transaction history to a file
+    #[command(
+        after_help = "Choose an on-chain Bitcoin account and use a read-only or full-access profile.
+Find accounts with `bitgarth account list`. Prefer full IDs in scripts.
+The CSV is unencrypted plaintext and contains private financial data. Its suggested filename can reveal the account label.
+Without dates, export all available history. Choose --year or both --from and --to.
+The export includes confirmed transactions by default.
+Check warnings for missing transactions, balances, address details or fallback times.
+The saved path goes to stderr. With --json, stdout contains the download summary.
+Only the file receives CSV data.
+
+Without --output, save to the current directory.
+Create the parent directory first. If the file exists, choose another path or use --overwrite.
+Symlinks to directories work like directories. With --overwrite, a file symlink stays in place
+and its target is replaced. Use trusted paths. Broken links, loops and special files are refused.
+Even a header-only CSV replaces the old file with --overwrite.
+CSV dates use your BitGarth time zone. hledger journal exports currently use UTC, so a transaction near midnight can have a different date, or fall in a different year. Use one of the two for each account.
+
+  bitgarth account list
+  bitgarth export transactions Savings
+  bitgarth export transactions Savings -f csv -o ./books/
+  bitgarth export transactions Savings --year 2025
+  bitgarth export transactions \"Cold Storage\" --year 2025 --output ~/Downloads/
+  bitgarth export transactions 01JC2X --from 2025-04-06 --to 2026-04-05 --output ./books/savings.csv
+  bitgarth export transactions Savings --include-pending
+  bitgarth export transactions Savings --from 2025-04-06 --to 2026-04-05 --output ./books/savings-2025-26.csv --overwrite"
+    )]
+    Transactions(TransactionsArgs),
+}
+
+#[derive(ClapArgs)]
+pub(crate) struct TransactionsArgs {
+    /// Account name, ID or unique ID prefix of at least four characters
+    pub(crate) account: String,
+    /// Export format
+    #[arg(short, long, value_enum, default_value = "csv")]
+    pub(crate) format: TransactionFormat,
+    /// Full calendar year
+    #[arg(long, value_name = "YYYY", conflicts_with_all = ["from", "to"])]
+    pub(crate) year: Option<String>,
+    /// First day, inclusive
+    #[arg(long, value_name = "YYYY-MM-DD", requires = "to")]
+    pub(crate) from: Option<String>,
+    /// Last day, inclusive
+    #[arg(long, value_name = "YYYY-MM-DD", requires = "from")]
+    pub(crate) to: Option<String>,
+    /// Append pending transactions after confirmed rows
+    #[arg(long)]
+    pub(crate) include_pending: bool,
+    /// Destination file or existing directory
+    #[arg(short, long, value_name = "PATH")]
+    pub(crate) output: Option<std::path::PathBuf>,
+    /// Atomically replace an existing regular file without prompting, even for an empty period
+    #[arg(long)]
+    pub(crate) overwrite: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum TransactionFormat {
+    Csv,
+}
+
+#[derive(Subcommand)]
 pub(crate) enum WalletDataCommand {
     /// Transfer wallets, accounts, addresses, and manual balance entries
     #[command(
-        after_help = "Use a full-access profile. Enter the archive password at the prompt, or pipe one line on stdin.
-Export creates a new file. Import merges wallet records and skips settings, API keys, and subscription transfers.
+        after_help = "Use a full-access profile. Supply an encrypted ZIP with -i/--input.
+Enter the archive password at the prompt, or pipe one line on stdin.
+When piped, stdin is reserved for the archive password.
+Import merges wallet records and skips settings, API keys, and subscription transfers.
 
 Examples:
-  bitgarth export wallet-data portfolio.zip
-  bitgarth import wallet-data portfolio.zip"
+  bitgarth export wallet-data -o backup.zip
+  bitgarth import wallet-data -i backup.zip"
     )]
     WalletData {
         /// Path to the encrypted wallet-data ZIP
-        file: std::path::PathBuf,
+        #[arg(short, long, value_name = "FILE")]
+        input: std::path::PathBuf,
     },
 }
 
@@ -186,8 +301,8 @@ How it works:
   3. The command finishes on its own (it waits up to 10 minutes).
 The login is saved as a profile named after the server (change it with
 --profile) and becomes the default. The approval stores a Client Key for
-this computer in your user config directory. Revoke it any time with `bitgarth auth logout` or in the web app
-under Settings > Paired Clients.
+this computer in your user config directory. To revoke it, use `bitgarth auth logout --profile <NAME>`
+or open Settings > Paired Clients in the web app.
 
 AI agents: run this in the background (it blocks until approved), show the
 user the link and code from stderr, and wait for the command to exit 0.
@@ -211,6 +326,11 @@ Examples:
 
     /// Revoke this computer's access and forget the login
     #[command(after_help = "\
+With multiple saved profiles, pass --profile <NAME> on the command line, including
+with --local-only. A saved default or BITGARTH_PROFILE alone is insufficient.
+With one saved profile, plain `bitgarth auth logout` selects it.
+An unknown BITGARTH_PROFILE prevents logout unless you pass a valid --profile.
+
 Examples:
   bitgarth auth logout
   bitgarth auth logout --profile work")]
@@ -729,7 +849,7 @@ Example:
   bitgarth settings unset mempool-url")]
     Unset {
         /// Setting name
-        #[arg(value_enum)]
+        #[arg(value_enum, hide_possible_values = true)]
         key: SettingKey,
     },
 }
@@ -747,6 +867,13 @@ pub(crate) enum SettingKey {
 }
 
 impl SettingKey {
+    pub(crate) const fn can_unset(self) -> bool {
+        matches!(
+            self,
+            Self::MempoolUrl | Self::EtherscanUrl | Self::HledgerPrefix
+        )
+    }
+
     pub(crate) const fn api_name(self) -> &'static str {
         match self {
             Self::Currency => "currency",
@@ -827,11 +954,14 @@ pub(crate) struct ApiArgs {
     #[arg(short = 'F', long = "raw-field", value_name = "KEY=VALUE")]
     pub(crate) raw_fields: Vec<String>,
     /// Read the JSON body from a file, or - for stdin
-    #[arg(long, value_name = "FILE", conflicts_with_all = ["fields", "raw_fields"])]
-    pub(crate) input: Option<String>,
+    #[arg(short = 'i', long, value_name = "FILE", conflicts_with_all = ["fields", "raw_fields"])]
+    pub(crate) input: Option<PathBuf>,
     /// Print only the value at this path, such as .wallets[0].label
     #[arg(short = 'q', long = "query", value_name = "PATH")]
     pub(crate) query: Option<String>,
+    /// Save the plaintext response to a new private file or an existing directory
+    #[arg(short, long, value_name = "PATH")]
+    pub(crate) output: Option<PathBuf>,
 }
 
 fn parse_profile_name(value: &str) -> Result<String, String> {
@@ -844,15 +974,121 @@ fn parse_profile_name(value: &str) -> Result<String, String> {
 mod tests {
     use clap::{CommandFactory, Parser};
 
-    use super::{AccountCommand, AddAccountCommand, Args, AuthCommand, Command};
+    use super::{AccountCommand, AddAccountCommand, Args, AuthCommand, Command, GlobalArgs};
 
-    fn parse(argv: &[&str]) -> Result<Args, clap::Error> {
-        Args::try_parse_from(argv)
+    fn parse(argv: &[&str]) -> Result<(GlobalArgs, Command), clap::Error> {
+        Args::try_parse_from(argv)?.into_command()
     }
 
     #[test]
     fn command_definition_is_valid() {
         Args::command().debug_assert();
+    }
+
+    #[test]
+    fn cli_ux_help_contract() -> Result<(), &'static str> {
+        fn help(path: &[&str]) -> Result<String, &'static str> {
+            let argv = ["bitgarth"]
+                .into_iter()
+                .chain(path.iter().copied())
+                .chain(["--help"]);
+            let help = Args::command()
+                .color(clap::ColorChoice::Never)
+                .try_get_matches_from(argv)
+                .err()
+                .ok_or("expected help output")?;
+            assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
+            assert_eq!(help.exit_code(), 0);
+            Ok(help.to_string())
+        }
+
+        let root = help(&[])?;
+        assert!(root.contains("BITGARTH_PROFILE"));
+        assert!(root.contains("Logout with multiple saved profiles requires --profile"));
+        assert!(root.contains("--json prints a summary on stdout"));
+
+        let logout = help(&["auth", "logout"])?;
+        assert!(logout.contains("pass --profile <NAME> on the command line"));
+        assert!(logout.contains("including\nwith --local-only"));
+        assert!(logout.contains("bitgarth auth logout --profile work"));
+
+        let transactions = help(&["export", "transactions"])?;
+        assert!(transactions.contains("-f, --format <FORMAT>"));
+        assert!(transactions.contains("[default: csv]"));
+        assert!(transactions.contains("-o, --output <PATH>"));
+        assert!(transactions.contains("--overwrite"));
+        assert!(transactions.contains("unencrypted plaintext"));
+        assert!(transactions.contains("filename can reveal the account label"));
+        assert!(transactions.contains("bitgarth export transactions Savings -f csv -o ./books/"));
+
+        let archive = help(&["export", "wallet-data"])?;
+        assert!(archive.contains("-o, --output <PATH>"));
+        assert!(archive.contains("bitgarth-walletdata-YYYY-MM-DD.zip"));
+        assert!(archive.contains("bitgarth export wallet-data -o backup.zip"));
+
+        let import = help(&["import", "wallet-data"])?;
+        assert!(import.contains("-i, --input <FILE>"));
+        assert!(import.contains("stdin is reserved for the archive password"));
+        assert!(import.contains("bitgarth import wallet-data -i backup.zip"));
+
+        let api = help(&["api"])?;
+        assert!(api.contains("-f, --field") && api.contains("-F, --raw-field"));
+        assert!(api.contains("-i, --input <FILE>") && api.contains("or - for stdin"));
+        assert!(api.contains("-o, --output <PATH>"));
+        assert!(api.contains("bitgarth api wallets -o ./wallets.json"));
+
+        let helps = [&root, &logout, &transactions, &archive, &import, &api];
+        for (flag, expected) in [
+            ("-f, --format", 1),
+            ("-i, --input", 2),
+            ("-o, --output", 3),
+            ("--overwrite", 1),
+        ] {
+            assert_eq!(
+                helps.iter().filter(|help| help.contains(flag)).count(),
+                expected,
+                "{flag}"
+            );
+        }
+
+        for (command, arguments) in [
+            ("auth login", "[URL]"),
+            ("auth switch", "<NAME>"),
+            ("auth rename", "<OLD> <NEW>"),
+            ("wallet view", "<WALLET>"),
+            ("wallet rename", "<WALLET> <NAME>"),
+            ("wallet delete", "<WALLET>"),
+            ("report wallet", "<WALLET>"),
+            ("account view", "<ACCOUNT>"),
+            ("account rename", "<ACCOUNT> <NAME>"),
+            ("account delete", "<ACCOUNT>"),
+            (
+                "account move",
+                "<--to <WALLET>|--new-wallet <NAME>> <ACCOUNT>",
+            ),
+            ("account transactions", "<ACCOUNT>"),
+            ("account addresses", "<ACCOUNT>"),
+            ("account set-balance", "<ACCOUNT> <AMOUNT>"),
+            ("account unset-balance", "--date <DATE> <ACCOUNT>"),
+            ("export transactions", "<ACCOUNT>"),
+            ("export wallet-data", "[--output <PATH>]"),
+            ("import wallet-data", "--input <FILE>"),
+            ("api", "<PATH>"),
+            ("sync run", "[ACCOUNT]"),
+            ("price history", "[ASSET]"),
+            ("price set", "--at <WHEN> <ASSET> <PRICE>"),
+            ("price delete", "--at <WHEN> <ASSET>"),
+            ("settings get", "<KEY>"),
+            ("settings set", "<KEY> <VALUE>"),
+            ("settings unset", "<KEY>"),
+            ("secret set", "<NAME>"),
+            ("secret delete", "<NAME>"),
+        ] {
+            let help = help(&command.split_whitespace().collect::<Vec<_>>())?;
+            let usage = format!("Usage: bitgarth {command} [OPTIONS] {arguments}");
+            assert!(help.lines().any(|line| line == usage), "{help}");
+        }
+        Ok(())
     }
 
     #[test]
@@ -897,16 +1133,15 @@ mod tests {
         ] {
             let parsed = parse(&argv);
             assert!(matches!(
-                parsed.map(|args| args.command),
+                parsed.map(|(_, command)| command),
                 Ok(Command::Auth(AuthCommand::Login { read_only: true, url: Some(url), .. }))
                     if url == "https://example.com"
             ));
         }
         let parsed = parse(&["bitgarth", "wallet", "list", "--profile", "home", "--json"]);
         assert!(
-            parsed.is_ok_and(
-                |args| args.global.json && args.global.profile.as_deref() == Some("home")
-            )
+            parsed
+                .is_ok_and(|(global, _)| global.json && global.profile.as_deref() == Some("home"))
         );
     }
 
@@ -914,7 +1149,7 @@ mod tests {
     fn balancesheet_aliases_reach_balance() {
         for alias in ["balance", "bs", "balancesheet"] {
             assert!(matches!(
-                parse(&["bitgarth", alias]).map(|args| args.command),
+                parse(&["bitgarth", alias]).map(|(_, command)| command),
                 Ok(Command::Balance { wallet: None })
             ));
         }
@@ -944,7 +1179,7 @@ mod tests {
             "Hot",
         ]);
         assert!(matches!(
-            one.map(|args| args.command),
+            one.map(|(_, command)| command),
             Ok(Command::Account(AccountCommand::Add(AddAccountCommand::Ethereum { wallet, .. })))
                 if wallet.new_wallet.as_deref() == Some("Hot")
         ));

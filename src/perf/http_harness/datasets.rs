@@ -1,7 +1,10 @@
 use super::http_client::register_session;
-use super::scenarios::PerfScenarioDefinition;
+use super::scenarios::{DATASET_BITCOIN_STATEMENT, PerfScenarioDefinition};
 use super::{PerfError, PerfRunId};
 use crate::amounts::UnsignedAmount;
+use crate::db::raw_ingestion::{
+    ExactPayloadBytes, PayloadSha256Hex, RawMempoolTransactionVersionId,
+};
 use crate::db::{
     AddEthAddressDbResult, AddressSyncSuccess, DbError, ProviderTransferKey,
     SyncAccountTransactionRecord, SyncAccountTransferRecord, SyncTransactionInputRecord,
@@ -13,8 +16,8 @@ use crate::db::{
 use crate::ethereum::{EthAddress, RawEthAddress, TransferKind};
 use crate::models::UserId;
 use crate::transactions::{
-    ChainTipHeight, ChainTransactionStatus, SyncErrorMessage, TrackedAddress, TransactionSyncRunId,
-    TxHash,
+    ChainTipHeight, ChainTransactionStatus, SyncErrorMessage, SyncIntegrationId, TrackedAddress,
+    TransactionCount, TransactionSyncRunId, TxHash,
 };
 use crate::wallets::{
     BtcAddress, DigitalAssetAccountId, DigitalAssetAddressId, Label, Network, RawBtcAddress,
@@ -48,6 +51,8 @@ pub(super) const EXPORT_WORKLOAD_ITERATIONS: u32 = 4;
 pub(super) const APP_DB_WRITE_ITERATIONS: u32 = 512;
 pub(super) const SETTINGS_SYNC_CURRENCY_CODE: &str = "EUR";
 pub(super) const PERF_OWNED_BTC_ADDRESS: &str = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+pub(super) const STATEMENT_CONFIRMED_COUNT: u32 = 10_000;
+pub(super) const STATEMENT_EXTERNAL_ADDRESS: &str = "1BoatSLRHtKNngkdXEeobR76b53LETtpyT";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PerfSyncWorkloadKind {
@@ -130,7 +135,7 @@ pub(super) fn create_dataset_manifest(
         super::scenarios::DATASET_ACCOUNT_TRANSACTIONS_HEAVY => {
             create_large_account_transactions_dataset_manifest(&dataset_id, scenario, base_url)
         }
-        super::scenarios::DATASET_UTXO_TRANSACTIONS_HEAVY => {
+        super::scenarios::DATASET_UTXO_TRANSACTIONS_HEAVY | DATASET_BITCOIN_STATEMENT => {
             create_large_utxo_transactions_dataset_manifest(&dataset_id, scenario, base_url)
         }
         super::scenarios::DATASET_SYNC_STATE_MANY_ADDRESSES => {
@@ -319,11 +324,7 @@ fn create_large_utxo_transactions_dataset_manifest(
 ) -> Result<PerfDatasetManifest, PerfError> {
     let username = format!("perf_{}", PerfRunId::new().as_str().to_ascii_lowercase());
     let session = register_session(base_url, &username, DEFAULT_PASSWORD)?;
-    let counts = seed_large_utxo_transactions_dataset(
-        session.user_id,
-        LARGE_ACCOUNT_TRANSACTIONS_CONFIRMED_COUNT,
-        LARGE_ACCOUNT_TRANSACTIONS_PENDING_COUNT,
-    )?;
+    let counts = seed_large_utxo_transactions_dataset(session.user_id, dataset_id)?;
     let manifest = PerfDatasetManifest {
         dataset_id: dataset_id.to_string(),
         dataset_shape: scenario.default_dataset_shape.to_string(),
@@ -543,13 +544,22 @@ pub(super) fn seed_large_account_transactions_dataset(
     })
 }
 
-pub(super) fn seed_large_utxo_transactions_dataset(
+fn seed_large_utxo_transactions_dataset(
     user_id: UserId,
-    confirmed_count: u32,
-    pending_count: u32,
+    dataset_id: &str,
 ) -> Result<AccountTransactionDatasetCounts, PerfError> {
     let observed_at = perf_seed_timestamp()?;
-    let wallet_label = parse_wallet_label("Perf Bitcoin Tx Wallet")?;
+    let statement = dataset_id == DATASET_BITCOIN_STATEMENT;
+    let (confirmed_count, pending_count, label) = if statement {
+        (STATEMENT_CONFIRMED_COUNT, 0, "Perf \"Bitcoin\", Statement")
+    } else {
+        (
+            LARGE_ACCOUNT_TRANSACTIONS_CONFIRMED_COUNT,
+            LARGE_ACCOUNT_TRANSACTIONS_PENDING_COUNT,
+            "Perf Bitcoin Tx Wallet",
+        )
+    };
+    let wallet_label = parse_wallet_label(label)?;
     let owned_address = parse_perf_btc_address(PERF_OWNED_BTC_ADDRESS, Network::Mainnet)?;
     let tracked_address = parse_generated_tracked_address(owned_address.canonical().to_string())?;
     let seeded_account = add_bitcoin_address(
@@ -561,8 +571,11 @@ pub(super) fn seed_large_utxo_transactions_dataset(
         observed_at,
     )
     .map_err(|err| PerfError::io(format!("failed to seed perf bitcoin account: {err}")))?;
-    let records =
-        build_large_utxo_transaction_records(&tracked_address, confirmed_count, pending_count)?;
+    let records = if statement {
+        statement_records(&tracked_address)?
+    } else {
+        build_large_utxo_transaction_records(&tracked_address, confirmed_count, pending_count)?
+    };
     reconcile_address_transactions(
         user_id,
         SyncedAssetId::Bitcoin,
@@ -571,6 +584,16 @@ pub(super) fn seed_large_utxo_transactions_dataset(
         observed_at,
     )
     .map_err(|err| PerfError::io(format!("failed to seed perf UTXO transactions: {err}")))?;
+    if statement {
+        seed_statement_history(
+            user_id,
+            seeded_account.account_id,
+            seeded_account.address_id,
+            observed_at,
+            &records,
+        )
+        .map_err(|err| PerfError::io(format!("failed to seed statement history: {err}")))?;
+    }
     rebuild_account_transaction_ledger(user_id, seeded_account.account_id, observed_at)
         .map_err(|err| PerfError::io(format!("failed to rebuild perf UTXO ledger: {err}")))?;
     Ok(AccountTransactionDatasetCounts {
@@ -580,6 +603,130 @@ pub(super) fn seed_large_utxo_transactions_dataset(
         confirmed_count,
         pending_count,
     })
+}
+
+fn statement_records(owned: &TrackedAddress) -> Result<Vec<SyncTransactionRecord>, PerfError> {
+    let mut records = build_large_utxo_transaction_records(owned, STATEMENT_CONFIRMED_COUNT, 0)?;
+    let external = parse_generated_tracked_address(STATEMENT_EXTERNAL_ADDRESS.to_string())?;
+    for (index, record) in records.iter_mut().enumerate() {
+        let prev_tx_hash = parse_generated_tx_hash(900_000 + index as u64)?;
+        let received = record.outputs[0].value_amount;
+        let change = 20_000;
+        let input = received + change + record.fee_amount.unwrap_or_default();
+        record.inputs.push(SyncTransactionInputRecord {
+            input_index: 0,
+            prev_tx_hash,
+            prev_output_index: 0,
+            prev_address: Some(external.clone()),
+            value_amount: Some(input),
+        });
+        record.outputs.push(SyncTransactionOutputRecord {
+            output_index: 1,
+            raw_address: Some(external.clone()),
+            script_pubkey_hex: "76a9147680adec8eabcabac676be9e83854ade0bd22cdb88ac".to_string(),
+            value_amount: change,
+        });
+    }
+    Ok(records)
+}
+
+fn statement_versions(record: &SyncTransactionRecord) -> [serde_json::Value; 2] {
+    let input = &record.inputs[0];
+    let pending = serde_json::json!({
+        "txid": record.tx_hash.as_str(),
+        "status": {"confirmed": false},
+        "vin": [{"txid": input.prev_tx_hash.as_str(), "vout": input.prev_output_index,
+            "prevout": {"scriptpubkey_address": STATEMENT_EXTERNAL_ADDRESS, "value": input.value_amount}}],
+        "vout": [{"scriptpubkey_address": PERF_OWNED_BTC_ADDRESS, "value": record.outputs[0].value_amount},
+                 {"scriptpubkey_address": STATEMENT_EXTERNAL_ADDRESS, "value": record.outputs[1].value_amount}]
+    });
+    let mut confirmed = pending.clone();
+    confirmed["status"] =
+        serde_json::json!({"confirmed": true, "block_height": record.block_height});
+    [pending, confirmed]
+}
+
+fn seed_statement_history(
+    user: UserId,
+    account: DigitalAssetAccountId,
+    address_id: DigitalAssetAddressId,
+    observed_at: Timestamp,
+    records: &[SyncTransactionRecord],
+) -> Result<(), DbError> {
+    // Batch the repeated pending and confirmed versions in one fixture transaction.
+    with_user_db_mut(user, |conn| {
+        let error = |e| DbError::from_rusqlite_error("Failed to seed raw statement versions", e);
+        let tx = conn.transaction().map_err(error)?;
+        let mut insert = tx
+            .prepare(
+                "INSERT INTO raw_mempool_transaction_versions
+             (id, source_connection_id, network, txid, payload_hash_sha256_hex, payload_bytes,
+              first_observed_at, supersedes_raw_version_id, created_at)
+             SELECT ?1, id, network, ?2, ?3, ?4, ?5, ?6, ?5 FROM source_connections
+             WHERE current_digital_asset_address_id = ?7 AND integration = 'mempool'",
+            )
+            .map_err(error)?;
+        let address = address_id.to_string();
+        let pending_at = crate::timestamps::rfc3339(observed_at - SignedDuration::from_secs(1));
+        let confirmed_at = crate::timestamps::rfc3339(observed_at);
+        for record in records {
+            let mut previous = None;
+            for raw in statement_versions(record) {
+                let id = RawMempoolTransactionVersionId::new().to_string();
+                let bytes = ExactPayloadBytes::try_new(raw.to_string().into_bytes())?;
+                let hash = PayloadSha256Hex::from_payload(&bytes);
+                let at = if previous.is_none() {
+                    &pending_at
+                } else {
+                    &confirmed_at
+                };
+                insert
+                    .execute(rusqlite::params![
+                        id,
+                        record.tx_hash.as_str(),
+                        hash.as_str(),
+                        bytes.as_slice(),
+                        at,
+                        previous,
+                        address
+                    ])
+                    .map_err(error)?;
+                previous = Some(id);
+            }
+        }
+        drop(insert);
+        tx.commit().map_err(error)
+    })?;
+    let last_tip_height =
+        ChainTipHeight::try_new(980_000).map_err(|err| DbError::new(err.to_string()))?;
+    let count = TransactionCount::from_u32(STATEMENT_CONFIRMED_COUNT);
+    mark_address_sync_completed_success(
+        user,
+        &AddressSyncSuccess {
+            address_id,
+            run_id: TransactionSyncRunId::new(),
+            started_at: observed_at - SignedDuration::from_secs(1),
+            completed_at: observed_at,
+            last_tip_height,
+            new_tx_count: count,
+            updated_tx_count: TransactionCount::zero(),
+            api_confirmed_balance: None,
+        },
+    )?;
+    crate::db::publish_mempool_history_proof(
+        user,
+        address_id,
+        crate::db::MempoolHistoryProof {
+            confirmed_tx_count: count,
+            complete_height: last_tip_height,
+        },
+    )?;
+    crate::db::refresh_account_integration_sync_state(
+        user,
+        account,
+        SyncIntegrationId::Mempool,
+        observed_at,
+    )
 }
 
 fn seed_large_sync_state_dataset(
@@ -964,6 +1111,36 @@ pub(super) fn read_dataset_manifest(
 #[cfg(all(test, not(bitgarth_db_unit_only)))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn statement_dataset_shape() {
+        let owned = TrackedAddress::parse(PERF_OWNED_BTC_ADDRESS).expect("owned address");
+        let records = statement_records(&owned).expect("statement fixture");
+        let confirmed_count = records
+            .iter()
+            .filter(|record| record.status == ChainTransactionStatus::Confirmed)
+            .count();
+        assert_eq!(confirmed_count, 10_000);
+        let mut closing_balance = 0;
+        for record in &records {
+            let pair = statement_versions(record);
+            assert_eq!(pair[0]["status"]["confirmed"], false);
+            assert_eq!(pair[1]["status"]["confirmed"], true);
+            assert_eq!(record.outputs.len(), 2);
+            assert_eq!(record.outputs[0].raw_address.as_ref(), Some(&owned));
+            closing_balance += record.outputs[0].value_amount;
+            for raw in pair {
+                assert_eq!(raw["txid"], record.tx_hash.as_str());
+                assert_eq!(
+                    raw["vin"][0]["txid"],
+                    record.inputs[0].prev_tx_hash.as_str()
+                );
+                assert_eq!(raw["vout"][0]["value"], record.outputs[0].value_amount);
+                assert_eq!(raw["vout"][1]["value"], record.outputs[1].value_amount);
+            }
+        }
+        assert_eq!(closing_balance, 1_000_139_940);
+    }
 
     #[cfg(feature = "db-tests")]
     #[test]

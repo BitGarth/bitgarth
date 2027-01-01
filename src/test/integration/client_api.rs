@@ -839,6 +839,279 @@ async fn malformed_json_bodies_are_bad_requests_and_unknown_clients_are_unauthor
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
+const BROWSER_STATEMENT: &str = "/_app/user/exports/transactions";
+const PAIRED_STATEMENT: &str = "/api/v1/exports/transactions";
+
+fn expire_client(pairing: &Value) {
+    crate::db::with_db_mut(|conn| {
+        conn.execute(
+            "UPDATE client_capabilities SET expires_at = '2020-01-01T00:00:00Z'
+             WHERE capability_id = ?1",
+            [pairing["pairing_id"].as_str().unwrap()],
+        )
+        .map_err(|e| crate::db::DbError::from_rusqlite_error("expire capability", e))
+    })
+    .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn expired_client_drains_an_active_lease_without_blocking_the_only_worker() {
+    use crate::auth::lifecycle::acquire_client_key_request;
+    use std::time::Duration;
+
+    let server = super::setup_test_server();
+    register_user(&server).await;
+    let user = super::fixtures::current_user_id(&server).await;
+    let pairing = pair(&server, 56, "read").await;
+    let id = pairing["pairing_id"].as_str().unwrap().parse().unwrap();
+    let lease = acquire_client_key_request(user, id).unwrap().unwrap();
+    expire_client(&pairing);
+
+    // Simulate an authorized export that needs another poll to release its lease.
+    // A real thread can release it even if the executor deadlocks on expiry.
+    let (release, wait) = std::sync::mpsc::channel();
+    let watchdog = std::thread::spawn(move || {
+        let resumed = wait.recv_timeout(Duration::from_secs(5)).is_ok();
+        drop(lease);
+        resumed
+    });
+    let expired = server
+        .get("/api/v1/me")
+        .add_header(header::AUTHORIZATION, bearer(56));
+    tokio::select! {
+        biased;
+        _ = expired => panic!("expiry returned before the executor could release the lease"),
+        _ = async {
+            while crate::db::load_client_capability(id).unwrap().unwrap().wrapped_dek.is_some() {
+                tokio::task::yield_now().await;
+            }
+        } => {}
+        _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("expiry did not start"),
+    }
+    // Cancelling the request must leave shutdown in force until the export exits.
+    assert!(acquire_client_key_request(user, id).unwrap().is_none());
+    release.send(()).unwrap();
+    assert!(watchdog.join().unwrap());
+    let retry = server
+        .post(PAIRED_STATEMENT)
+        .add_header(header::AUTHORIZATION, bearer(56))
+        .json(&json!({"account_id":"01JGFJJZ00DQJQJWQGJ8NDZSM6"}));
+    tokio::time::timeout(Duration::from_secs(5), retry)
+        .await
+        .unwrap()
+        .assert_status_unauthorized();
+}
+
+#[tokio::test]
+async fn private_transaction_downloads_reject_unauthorized_clients() {
+    let server = super::setup_test_server();
+    register_user(&server).await;
+    pair(&server, 50, "balances_read").await;
+    pair(&server, 51, "read").await;
+    ok(&server, 51, "DELETE", "clients/self", None).await;
+    let expired = pair(&server, 52, "read").await;
+    expire_client(&expired);
+    let request = json!({"account_id":"01JGFJJZ00DQJQJWQGJ8NDZSM6"});
+    for (key, status) in [
+        (None, StatusCode::UNAUTHORIZED),
+        (Some(50), StatusCode::FORBIDDEN),
+        (Some(51), StatusCode::UNAUTHORIZED),
+        (Some(52), StatusCode::UNAUTHORIZED),
+    ] {
+        let mut post = server.post(PAIRED_STATEMENT);
+        if let Some(key) = key {
+            post = post.add_header(header::AUTHORIZATION, bearer(key));
+        }
+        let response = post.json(&request).await;
+        response.assert_status(status);
+        super::public_api::assert_no_store(&response);
+    }
+    server.post("/_app/auth/logout").await.assert_status_ok();
+    let response = server.post(BROWSER_STATEMENT).json(&request).await;
+    response.assert_status_unauthorized();
+    super::public_api::assert_no_store(&response);
+}
+
+fn seed_statement(user: crate::models::UserId) -> crate::wallets::DigitalAssetAccountId {
+    use crate::db;
+    use crate::transactions::{ChainTransactionStatus, TrackedAddress, TxHash};
+    use crate::wallets::{BtcAddress, Label, Network, RawBtcAddress, SyncedAssetId};
+
+    let now = "2026-01-10T12:00:00Z".parse().unwrap();
+    let network = Network::Mainnet;
+    let address = BtcAddress::parse(&RawBtcAddress::new(BTC_ADDRESS.into()), network).unwrap();
+    let account = db::add_bitcoin_address_with_account_label(
+        user,
+        &address,
+        network,
+        None,
+        Some(&Label::parse_with_limit("Private wallet", 40).unwrap()),
+        Some(&Label::parse_with_limit("Savings \"\"\"\"", 40).unwrap()),
+        now,
+    )
+    .unwrap()
+    .account_id;
+    db::reconcile_address_transactions_preserving_invalidation(
+        user,
+        SyncedAssetId::Bitcoin,
+        network,
+        &[db::SyncTransactionRecord {
+            tx_hash: TxHash::parse(&"a".repeat(64)).unwrap(),
+            status: ChainTransactionStatus::Confirmed,
+            block_height: Some(100),
+            block_hash: Some("b".repeat(64)),
+            block_time: Some(now),
+            fee_amount: None,
+            inputs: vec![],
+            outputs: vec![db::SyncTransactionOutputRecord {
+                output_index: 0,
+                raw_address: Some(TrackedAddress::parse(BTC_ADDRESS).unwrap()),
+                script_pubkey_hex: "0014deadbeef".into(),
+                value_amount: 50_000,
+            }],
+        }],
+        now,
+    )
+    .map_err(|failure| failure.error)
+    .unwrap();
+    db::rebuild_account_transaction_ledger(user, account, now).unwrap();
+    account
+}
+
+#[tokio::test]
+async fn private_transaction_downloads_match_for_browser_read_and_full() {
+    use super::public_api::assert_no_store;
+    use tracing::instrument::WithSubscriber as _;
+
+    let server = super::setup_test_server();
+    register_user(&server).await;
+    let user = super::fixtures::current_user_id(&server).await;
+    let account = seed_statement(user);
+    pair(&server, 53, "read").await;
+    pair(&server, 54, "full").await;
+    let post = |key| match key {
+        None => server.post(BROWSER_STATEMENT),
+        Some(key) => server
+            .post(PAIRED_STATEMENT)
+            .add_header(header::AUTHORIZATION, bearer(key)),
+    };
+    let period = |from, to| json!({"account_id":account,"from":from,"to":to});
+    let request = period("2026-01-01", "2026-12-31");
+    let (logs, subscriber) = super::public_api::captured_logs();
+    async {
+        let mut expected = None;
+        for key in [None, Some(53), Some(54)] {
+            let response = post(key).json(&request).await;
+            response.assert_status_ok();
+            assert_no_store(&response);
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+            let download: Value = response.json();
+            assert_eq!(download.as_object().unwrap().len(), 3);
+            assert_eq!(download["file_name"], "savings-bitcoin-2026.csv");
+            let csv = download["csv"].as_str().unwrap();
+            assert!(csv.contains("2026-01-10,Received Bitcoin,0.00050000,BTC,"));
+            assert!(csv.contains("Savings \"\"\"\"\"\"\"\""));
+            assert!(csv.ends_with("\r\n"));
+            assert_eq!(download["summary"]["rows"], 1);
+            assert_eq!(download["summary"]["account_id"], request["account_id"]);
+            assert_eq!(download["summary"]["include_pending"], false);
+            assert_eq!(download["summary"]["plaintext"], true);
+            let raw = response.text();
+            assert_eq!(&raw, expected.get_or_insert_with(|| raw.clone()));
+            if key != Some(54) {
+                let fetch = |limit| {
+                    crate::backend::TEST_DOWNLOAD_LIMIT
+                        .scope(limit, async { post(key).json(&request).await })
+                };
+                let bytes = raw.len();
+                let exact = fetch(bytes).await;
+                exact.assert_status_ok();
+                assert_eq!(exact.text(), raw);
+                for limit in [1, csv.len() - 1, bytes - 1] {
+                    let overflow = fetch(limit).await;
+                    overflow.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+                    assert_no_store(&overflow);
+                    let body: Value = overflow.json();
+                    assert_eq!(body["code"], "validation");
+                    assert_eq!(
+                        body["message"],
+                        "Export too large. Choose a shorter period."
+                    );
+                    assert!(body.get("csv").is_none());
+                }
+            }
+        }
+        for key in [None, Some(53)] {
+            let empty = post(key).json(&period("2025-01-01", "2025-12-31")).await;
+            empty.assert_status_ok();
+            let body: Value = empty.json();
+            assert_eq!(body["csv"].as_str().unwrap().lines().count(), 1);
+            assert_eq!(body["summary"]["rows"], 0);
+            assert!(!body["summary"]["warnings"].as_array().unwrap().is_empty());
+            let invalid = post(key).json(&period("2026-02-29", "2026-02-29")).await;
+            invalid.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+            assert_no_store(&invalid);
+        }
+        crate::db::with_user_db_mut(user, |conn| {
+            conn.execute_batch(
+                "UPDATE account_transaction_ledger
+                 SET balance_delta_lo=50001, closing_balance_hi=NULL, closing_balance_lo=NULL",
+            )
+            .map_err(|e| crate::db::DbError::from_rusqlite_error("corrupt movement", e))
+        })
+        .unwrap();
+        for key in [None, Some(53)] {
+            let response = post(key).json(&request).await;
+            response.assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+            assert_no_store(&response);
+            assert_eq!(
+                response.json::<Value>(),
+                json!({"code":"internal","message":"Internal server error"})
+            );
+        }
+    }
+    .with_subscriber(subscriber)
+    .await;
+    let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+    assert!(logs.contains("read session token"));
+    assert!(!logs.contains("reqwest::"));
+    let failures = logs
+        .lines()
+        .filter(|line| line.contains("exports: transaction CSV download failed"))
+        .collect::<Vec<_>>();
+    assert_eq!(failures.len(), 2);
+    for failure in failures {
+        assert!(failure.contains(&format!("user_id={user}")));
+        assert!(failure.contains(&format!("account_id={account}")));
+        assert!(failure.contains("published amount does not match inputs and outputs"));
+    }
+    for private in [
+        BTC_ADDRESS,
+        "Private wallet",
+        "Savings",
+        "0.00050000",
+        "50001",
+        "0.00050001",
+        &"a".repeat(64),
+        &bearer(53),
+    ] {
+        assert!(!logs.contains(private));
+    }
+    server.post("/_app/auth/logout").await.assert_status_ok();
+    register_user(&server).await;
+    pair(&server, 55, "read").await;
+    for key in [None, Some(55)] {
+        let foreign = post(key).json(&request).await;
+        foreign.assert_status(StatusCode::NOT_FOUND);
+        assert_no_store(&foreign);
+        let unknown = post(key)
+            .json(&json!({"account_id":"01JGFJJZ00DQJQJWQGJ8NDZSM6"}))
+            .await;
+        unknown.assert_status(StatusCode::NOT_FOUND);
+        assert_eq!(foreign.text(), unknown.text());
+    }
+}
+
 #[tokio::test]
 async fn paired_wallet_archive_is_encrypted_and_round_trips_wallets() {
     let server = super::setup_test_server();

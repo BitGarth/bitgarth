@@ -46,6 +46,7 @@ pub(super) fn routes() -> Router<FullstackState> {
         .route("/me", get(me))
         .route("/clients/self", axum::routing::delete(revoke_self))
         .route("/exports/wallet-data", post(export_wallet_data))
+        .route("/exports/transactions", post(export_transactions))
         .route(
             "/imports/wallet-data",
             post(import_wallet_data).layer(axum::extract::DefaultBodyLimit::max(14 * 1024 * 1024)),
@@ -105,7 +106,7 @@ where
     F: FnOnce(UserId) -> Fut,
     Fut: Future<Output = Result<T, ApiErrorEnvelope>>,
 {
-    let authorized = match authorize_client_request(headers, required) {
+    let authorized = match authorize_client_request(headers, required).await {
         Ok(authorized) => authorized,
         Err(error) => return api_error(error),
     };
@@ -154,7 +155,7 @@ macro_rules! parsed {
     ($headers:expr, $permission:expr, $parse:expr, |$user:ident, $input:ident| $core:expr) => {{
         match $parse {
             Ok($input) => respond(&$headers, $permission, |$user| $core).await,
-            Err(error) => match authorize_client_request(&$headers, $permission) {
+            Err(error) => match authorize_client_request(&$headers, $permission).await {
                 Ok(_) => api_error(error),
                 Err(auth_error) => api_error(auth_error),
             },
@@ -181,7 +182,8 @@ struct ClientIdentity {
 }
 
 async fn me(headers: HeaderMap) -> Response {
-    let authorized = match authorize_client_request(&headers, ClientPermission::BalancesRead) {
+    let authorized = match authorize_client_request(&headers, ClientPermission::BalancesRead).await
+    {
         Ok(authorized) => authorized,
         Err(error) => return api_error(error),
     };
@@ -225,7 +227,8 @@ struct RevokedResponse {
 
 /// Revoke the calling client's own Client Key (`bitgarth auth logout`).
 async fn revoke_self(headers: HeaderMap) -> Response {
-    let authorized = match authorize_client_request(&headers, ClientPermission::BalancesRead) {
+    let authorized = match authorize_client_request(&headers, ClientPermission::BalancesRead).await
+    {
         Ok(authorized) => authorized,
         Err(error) => return api_error(error),
     };
@@ -272,6 +275,18 @@ fn archive_error(error: crate::backend::ExportError) -> ApiErrorEnvelope {
         ExportError::Internal(_) => ApiErrorEnvelope::internal(),
         ExportError::Unauthorized(message) => ApiErrorEnvelope::unauthorized(message),
     }
+}
+
+async fn export_transactions(headers: HeaderMap, body: Bytes) -> Response {
+    use crate::backend::exports::transactions::server::serve_download;
+    let Ok(request) = json_body(&body) else {
+        return api_error(ApiErrorEnvelope::bad_request("Invalid JSON body"));
+    };
+    let authorized = match authorize_client_request(&headers, Read).await {
+        Ok(authorized) => authorized,
+        Err(error) => return api_error(error),
+    };
+    serve_download(authorized.user_id, request, authorized).await
 }
 
 async fn export_wallet_data(headers: HeaderMap, body: Bytes) -> Response {

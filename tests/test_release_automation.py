@@ -2,8 +2,11 @@
 
 import importlib
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -21,13 +24,14 @@ class ReleaseGateTests(unittest.TestCase):
         self.common = importlib.import_module("common")
 
     def release(self):
-        return {"tag_name": TAG, "draft": False, "prerelease": False,
+        return {"tag_name": TAG, "draft": False, "prerelease": False, "immutable": True,
                 "body": "Approved notes", "published_at": "2026-11-02T12:00:00Z",
-                "assets": [{"name": name} for name in self.common.asset_names(TAG)]}
+                "assets": [{"name": name, "state": "uploaded", "size": 1}
+                           for name in self.common.asset_names(TAG)]}
 
     def test_complete_release_required(self):
         self.common.validate_release(self.release(), TAG)
-        for field, value in (("draft", True), ("prerelease", True),
+        for field, value in (("draft", True), ("prerelease", True), ("immutable", False),
                              ("tag_name", "v9.9.9"), ("assets", []),
                              ("body", "> [!WARNING]\nnotarization incomplete")):
             with self.subTest(field=field):
@@ -35,6 +39,41 @@ class ReleaseGateTests(unittest.TestCase):
                 release[field] = value
                 with self.assertRaises(self.common.ReleaseError):
                     self.common.validate_release(release, TAG)
+
+    def test_only_complete_uploaded_assets(self):
+        for change in ({"state": "new"}, {"size": 0}):
+            release = self.release()
+            release["assets"][0].update(change)
+            with self.assertRaises(self.common.ReleaseError):
+                self.common.validate_release(release, TAG)
+        release = self.release()
+        release["assets"].append(release["assets"][0])
+        with self.assertRaises(self.common.ReleaseError):
+            self.common.validate_release(release, TAG)
+
+    def test_record_retry_only_when_this_exact_attestation_is_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            for name, body in {
+                "git": f"echo {SHA}",
+                "sleep": "exit 0",
+                "gh": 'echo try >> attempts\nif [ "$(wc -l < attempts)" -lt "$PASS_AT" ]; then\n'
+                      '  echo "$ERROR" >&2\n  exit 1\nfi',
+            }.items():
+                tool = path / name
+                tool.write_text("#!/bin/sh\n" + body + "\n")
+                tool.chmod(0o755)
+            missing = f"no attestations for tag {TAG} (sha1:{SHA})"
+            for message, pass_at, count, ok in [(missing, 2, 2, True), (missing, 8, 7, False),
+                                                (missing.replace(SHA, "b" * 40), 2, 1, False),
+                                                ("invalid signature", 2, 1, False)]:
+                (path / "attempts").write_text("")
+                result = subprocess.run(["bash", ROOT / "scripts/release/verify-record.sh", TAG],
+                                        cwd=path, capture_output=True,
+                                        env=dict(os.environ, PATH=tmp + ":" + os.environ["PATH"],
+                                                 PASS_AT=str(pass_at), ERROR=message))
+                self.assertEqual(result.returncode == 0, ok, result.stderr)
+                self.assertEqual(len((path / "attempts").read_text().splitlines()), count)
 
     def test_version_is_numeric_and_strict(self):
         self.assertGreater(self.common.version("v1.10.0"), self.common.version("v1.9.9"))
@@ -88,16 +127,16 @@ class ReleaseGateTests(unittest.TestCase):
             for arch in ("amd64", "arm64")]}
         labels = json.dumps({"org.opencontainers.image.version": "1.2.3",
                              "org.opencontainers.image.revision": SHA})
-        with patch.object(self.common, "command", side_effect=[json.dumps(manifest), DIGEST, labels, labels, DIGEST]):
+        with patch.object(self.common, "command", side_effect=[DIGEST, json.dumps(manifest), labels, labels, DIGEST]):
             self.assertEqual(self.common.docker_release(TAG, SHA), DIGEST)
-        with patch.object(self.common, "command", side_effect=[json.dumps(manifest), DIGEST, labels, labels, "sha256:" + "c" * 64]):
+        with patch.object(self.common, "command", side_effect=[DIGEST, json.dumps(manifest), labels, labels, "sha256:" + "c" * 64]):
             with self.assertRaisesRegex(self.common.ReleaseError, "latest"):
                 self.common.docker_release(TAG, SHA)
-        with patch.object(self.common, "command", side_effect=[json.dumps(manifest), DIGEST, "{}"]):
+        with patch.object(self.common, "command", side_effect=[DIGEST, json.dumps(manifest), "{}"]):
             with self.assertRaises(self.common.ReleaseError):
                 self.common.docker_release(TAG, SHA)
         manifest["manifests"].pop()
-        with patch.object(self.common, "command", return_value=json.dumps(manifest)):
+        with patch.object(self.common, "command", side_effect=[DIGEST, json.dumps(manifest)]):
             with self.assertRaises(self.common.ReleaseError):
                 self.common.docker_release(TAG, SHA)
 

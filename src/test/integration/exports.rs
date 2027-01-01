@@ -587,6 +587,23 @@ fn list_zip_entries(zip_bytes: &[u8]) -> Vec<String> {
         .collect()
 }
 
+#[tokio::test]
+async fn malformed_transaction_downloads_return_private_bad_requests_without_db() {
+    let server = setup_test_server_no_db();
+    for path in [
+        "/_app/user/exports/transactions",
+        "/api/v1/exports/transactions",
+    ] {
+        let response = server
+            .post(path)
+            .bytes(vec![b'{'].into())
+            .content_type("application/json")
+            .await;
+        response.assert_status(StatusCode::BAD_REQUEST);
+        super::public_api::assert_no_store(&response);
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn test_download_hledger_happy_path_unencrypted() {
     let server = setup_test_server();

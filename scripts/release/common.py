@@ -41,7 +41,7 @@ def command(*args, timeout=120, input=None):
 
 
 def api(path, repo=REPO):
-    return json.loads(command("gh", "api", f"repos/{repo}/{path}"))
+    return json.loads(command("gh", "api", f"repos/{repo}/{path}".rstrip("/")))
 
 
 def pages(path, key=None, repo=REPO):
@@ -91,24 +91,33 @@ def asset_names(tag):
 
 
 def validate_release(release, tag):
-    if release["tag_name"] != tag or release["draft"] or release["prerelease"]:
-        raise ReleaseError("release is not the requested published stable release")
-    missing = asset_names(tag) - {asset["name"] for asset in release["assets"]}
+    if (release["tag_name"] != tag or release["draft"] or release["prerelease"]
+            or release.get("immutable") is not True):
+        raise ReleaseError("expected an immutable published stable release")
+    names = [asset["name"] for asset in release["assets"]]
+    missing = asset_names(tag) - set(names)
     if missing:
         raise Pending("release assets missing: " + ", ".join(sorted(missing)))
+    if len(names) != len(asset_names(tag)) or any(
+            asset.get("state") != "uploaded" or asset.get("size", 0) <= 0 for asset in release["assets"]):
+        raise ReleaseError("unexpected, duplicate or incomplete assets")
     if "[!WARNING]" in (release.get("body") or ""):
         raise ReleaseError("release still contains a publication/notarization warning")
 
 
-def require_workflow(workflow, sha, branch, repo=REPO):
-    query = urlencode({"head_sha": sha, "event": "push"})
+def latest_run(workflow, sha, branch, repo=REPO, event="push"):
+    query = urlencode({"head_sha": sha, "event": event})
     runs = [run for run in pages(f"actions/workflows/{workflow}/runs?{query}",
                                 "workflow_runs", repo)
             if run["head_sha"] == sha and run["head_branch"] == branch
-            and run["event"] == "push"]
+            and run["event"] == event]
     if not runs:
-        raise Pending(f"{workflow}: no push run for exact commit {sha} ({branch})")
-    latest = max(runs, key=lambda run: run["id"])
+        raise Pending(f"{workflow}: no {event} run for exact commit {sha} ({branch})")
+    return max(runs, key=lambda run: run["id"])
+
+
+def require_workflow(workflow, sha, branch, repo=REPO):
+    latest = latest_run(workflow, sha, branch, repo)
     if latest["status"] != "completed":
         raise Pending(f"{workflow}: {latest['status']}")
     if latest["conclusion"] != "success":
@@ -143,17 +152,18 @@ def require_latest(tag):
 
 def docker_release(tag, sha):
     ref = f"{IMAGE}:{tag[1:]}"
-    manifest = json.loads(command("docker", "buildx", "imagetools", "inspect", ref, "--raw"))
+    digest = command("docker", "buildx", "imagetools", "inspect", ref,
+                     "--format", "{{.Manifest.Digest}}")
+    if not re.fullmatch(DIGEST_PATTERN, digest):
+        raise ReleaseError("invalid multi-platform Docker digest")
+    manifest = json.loads(command("docker", "buildx", "imagetools", "inspect",
+                                  f"{IMAGE}@{digest}", "--raw"))
     runtimes = [item for item in manifest.get("manifests", [])
                 if item.get("platform", {}).get("architecture") != "unknown"]
     platforms = [(item["platform"]["os"], item["platform"]["architecture"])
                  for item in runtimes]
     if sorted(platforms) != [("linux", "amd64"), ("linux", "arm64")]:
         raise ReleaseError("Docker release must contain exactly linux/amd64 and linux/arm64")
-    digest = command("docker", "buildx", "imagetools", "inspect", ref,
-                     "--format", "{{.Manifest.Digest}}")
-    if not re.fullmatch(DIGEST_PATTERN, digest):
-        raise ReleaseError("invalid multi-platform Docker digest")
     for item in runtimes:
         if not re.fullmatch(DIGEST_PATTERN, item["digest"]):
             raise ReleaseError("invalid platform digest")

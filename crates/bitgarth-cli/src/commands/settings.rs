@@ -1,5 +1,6 @@
 use std::io::Read as _;
 
+use clap::ValueEnum as _;
 use reqwest::Method;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -65,10 +66,7 @@ pub(super) fn run(context: &Context, command: SettingsCommand) -> Result<(), Cli
             Ok(())
         }
         SettingsCommand::Unset { key } => {
-            if !matches!(
-                key,
-                SettingKey::MempoolUrl | SettingKey::EtherscanUrl | SettingKey::HledgerPrefix
-            ) {
+            if !key.can_unset() {
                 return Err(CliError::Usage(format!(
                     "{} always has a value; change it with `bitgarth settings set {} <VALUE>`",
                     key.api_name(),
@@ -92,6 +90,15 @@ pub(super) fn run(context: &Context, command: SettingsCommand) -> Result<(), Cli
             ));
             Ok(())
         }
+    }
+}
+
+pub(super) fn setting_values(key: SettingKey) -> &'static [&'static str] {
+    match key {
+        SettingKey::PriceFetching => &["on", "off"],
+        SettingKey::NumberFormat => &["dot_comma", "comma_dot", "comma_space"],
+        SettingKey::DateFormat => &["ymd_24", "dmy_24", "mdy_12"],
+        _ => &[],
     }
 }
 
@@ -155,16 +162,7 @@ fn settings_table(settings: &Settings) -> Table {
         ("VALUE", Align::Left),
         ("", Align::Left),
     ]);
-    for key in [
-        SettingKey::Currency,
-        SettingKey::Timezone,
-        SettingKey::NumberFormat,
-        SettingKey::DateFormat,
-        SettingKey::PriceFetching,
-        SettingKey::MempoolUrl,
-        SettingKey::EtherscanUrl,
-        SettingKey::HledgerPrefix,
-    ] {
+    for &key in SettingKey::value_variants() {
         let (value, is_default) = setting_value(settings, key);
         let shown = match &value {
             Value::String(text) => text.clone(),
@@ -177,17 +175,21 @@ fn settings_table(settings: &Settings) -> Table {
             Cell::styled(if is_default { "default" } else { "" }, Style::Dim),
         ]);
     }
-    for (name, configured) in [
-        ("etherscan-api-key", settings.secrets.etherscan_api_key),
-        ("coingecko-api-key", settings.secrets.coingecko_api_key),
-    ] {
+    for &name in SecretName::value_variants() {
         table.row(vec![
-            Cell::styled(name, Style::Bold),
-            secret_cell(configured),
+            Cell::styled(name.api_name(), Style::Bold),
+            secret_cell(secret_configured(&settings.secrets, name)),
             Cell::styled("secret", Style::Dim),
         ]);
     }
     table
+}
+
+pub(super) fn secret_configured(secrets: &Secrets, name: SecretName) -> bool {
+    match name {
+        SecretName::EtherscanApiKey => secrets.etherscan_api_key,
+        SecretName::CoingeckoApiKey => secrets.coingecko_api_key,
+    }
 }
 
 fn secret_cell(configured: bool) -> Cell {
@@ -209,14 +211,12 @@ pub(super) fn secret(context: &Context, command: SecretCommand) -> Result<(), Cl
             }
             let secrets: Secrets = decode(raw)?;
             let mut table = Table::new(&[("SECRET", Align::Left), ("STATUS", Align::Left)]);
-            table.row(vec![
-                Cell::styled("etherscan-api-key", Style::Bold),
-                secret_cell(secrets.etherscan_api_key),
-            ]);
-            table.row(vec![
-                Cell::styled("coingecko-api-key", Style::Bold),
-                secret_cell(secrets.coingecko_api_key),
-            ]);
+            for &name in SecretName::value_variants() {
+                table.row(vec![
+                    Cell::styled(name.api_name(), Style::Bold),
+                    secret_cell(secret_configured(&secrets, name)),
+                ]);
+            }
             print!("{}", table.render());
             ui::hint("Stored values are never shown or sent back to clients.");
             Ok(())

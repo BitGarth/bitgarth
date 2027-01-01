@@ -18,6 +18,8 @@ use crate::profiles::{ProfileError, SecretClientKey, canonicalize_origin};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const TRANSACTIONS_TIMEOUT: Duration = Duration::from_secs(300);
+const TRANSACTIONS_BODY_LIMIT: usize = 64 * 1024 * 1024;
 const PAIRING_BODY_LIMIT: usize = 64 * 1024;
 pub(crate) const RESPONSE_BODY_LIMIT: usize = 8 * 1024 * 1024;
 const MINIMUM_POLL_DELAY: Duration = Duration::from_secs(5);
@@ -190,10 +192,14 @@ impl BitGarthClient {
             url.query_pairs_mut()
                 .extend_pairs(query.iter().map(|(name, value)| (*name, value.as_str())));
         }
+        let transactions = method == Method::POST && path == ["exports", "transactions"];
         let mut request = self
             .client
             .request(method, url)
             .header(AUTHORIZATION, authorization_header(client_key)?);
+        if transactions {
+            request = request.timeout(TRANSACTIONS_TIMEOUT);
+        }
         if let Some(body) = body {
             request = request.json(body);
         }
@@ -201,12 +207,19 @@ impl BitGarthClient {
             .send()
             .map_err(|_| ClientError::Transport(self.origin.url().to_string()))?;
         // A wallet archive contains up to 10 MiB before base64 and summary fields.
-        let limit = if path == ["exports", "wallet-data"] {
+        let limit = if transactions {
+            TRANSACTIONS_BODY_LIMIT
+        } else if path == ["exports", "wallet-data"] {
             14 * 1024 * 1024
         } else {
             RESPONSE_BODY_LIMIT
         };
-        decode_success(response, limit, self.origin.url())
+        match decode_success(response, limit, self.origin.url()) {
+            Err(ClientError::ResponseTooLarge(_)) if transactions => Err(
+                ClientError::InvalidResponse("Export too large. Choose a shorter period."),
+            ),
+            result => result,
+        }
     }
 }
 
@@ -907,6 +920,40 @@ mod tests {
     }
 
     #[test]
+    fn transactions_response_limits() -> Result<(), Box<dyn std::error::Error>> {
+        use reqwest::Method;
+        let key = SecretClientKey::from_bytes(&[0; 32]);
+        for (method, endpoint, mib) in [
+            (Method::POST, "transactions", 64),
+            (Method::GET, "transactions", 8),
+            (Method::POST, "wallet-data", 14),
+        ] {
+            for extra in [0, 1] {
+                let length = mib * 1024 * 1024 + extra;
+                let (origin, _, server) = http_server([format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n"
+                )]);
+                let client = BitGarthClient::new(ServerOrigin::parse(&origin, true)?)?;
+                let result =
+                    client.request(&key, method.clone(), &["exports", endpoint], &[], None);
+                assert!(server.join().is_ok());
+                if extra == 0 {
+                    // Header is acceptable but the download is truncated.
+                    assert!(matches!(result, Err(ClientError::Transport(_))));
+                } else if method == Method::POST && endpoint == "transactions" {
+                    assert_eq!(
+                        result.err().map(|e| e.to_string()).as_deref(),
+                        Some("Export too large. Choose a shorter period.")
+                    );
+                } else {
+                    assert!(matches!(result, Err(ClientError::ResponseTooLarge(_))));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn responses_are_bounded_to_eight_mebibytes() {
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
@@ -977,12 +1024,15 @@ mod tests {
         let Ok(key) = key else {
             std::process::abort();
         };
-        let config = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![CertificateDer::from(certificate.clone())],
-                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key)),
-            );
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let config = rustls::ServerConfig::builder_with_provider(provider.into())
+            .with_safe_default_protocol_versions()
+            .and_then(|builder| {
+                builder.with_no_client_auth().with_single_cert(
+                    vec![CertificateDer::from(certificate.clone())],
+                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key)),
+                )
+            });
         assert!(config.is_ok());
         let Ok(config) = config else {
             std::process::abort();

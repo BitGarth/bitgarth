@@ -8,8 +8,8 @@ use super::{
 use crate::args::{AccountCommand, AddAccountCommand, AssetCommand, Destination, WalletChoice};
 use crate::context::{CliError, Context, Session, decode};
 use crate::model::{
-    Account, Addresses, AssetSearch, AssetSearchRow, Created, History, Wallets, XpubInspection,
-    title_case,
+    Account, Addresses, AssertionTable, AssetSearch, AssetSearchRow, Created, History, Wallets,
+    XpubInspection, title_case,
 };
 use crate::ui::{self, Align, Cell, Details, Style, Table};
 
@@ -623,13 +623,13 @@ fn choose_xpub_scheme(
                 (_, Some(false)) => "no activity",
                 (_, None) => "activity unknown",
             };
-            eprintln!(
+            ui::diagnostic(format_args!(
                 "  {} {:<14} {}  {}",
                 ui::epaint(Style::Cyan, marker),
                 ui::terminal_text(&title_case(&scheme.address_scheme)),
                 ui::epaint(Style::Dim, &ellipsize(&scheme.first_address, 10)),
                 ui::epaint(Style::Dim, activity)
-            );
+            ));
         }
         if active.len() > 1 {
             ui::warn(&format!(
@@ -901,15 +901,36 @@ fn addresses(context: &Context, query: &str, page: u32) -> Result<(), CliError> 
 
 // ============ manual balances ============
 
+pub(super) fn is_manual_account(account: &Account) -> bool {
+    matches!(account, Account::Manual(_) | Account::Custom(_))
+}
+
 fn manual_account<'a>(wallets: &'a Wallets, query: &str) -> Result<&'a Account, CliError> {
     let (_, account) = find_account(wallets, query)?;
-    match account {
-        Account::Manual(_) | Account::Custom(_) => Ok(account),
-        Account::Native(_) => Err(CliError::Usage(format!(
+    if is_manual_account(account) {
+        Ok(account)
+    } else {
+        Err(CliError::Usage(format!(
             "\"{}\" is synced from the blockchain; only manual accounts take recorded balances",
             account.label()
-        ))),
+        )))
     }
+}
+
+pub(super) fn latest_assertions(
+    session: &Session,
+    query: &str,
+) -> Result<AssertionTable, CliError> {
+    let (_, wallets) = load_wallets(session)?;
+    let account = manual_account(&wallets, query)?;
+    assertion_history(
+        session,
+        account.id(),
+        &[
+            ("confirmed_page", "1".to_owned()),
+            ("sort", "desc".to_owned()),
+        ],
+    )
 }
 
 fn set_balance(
@@ -977,20 +998,24 @@ fn find_assertion(session: &Session, account_id: &str, date: &str) -> Result<Str
         "from_date": day_boundary(date, "--date", false, true)?,
         "to_date": day_boundary(date, "--date", true, true)?,
     });
-    let history: History = decode(session.get(
-        &["accounts", account_id, "transactions"],
-        &[("filters", filters.to_string())],
-    )?)?;
-    let History::Custom(history) = history else {
-        return Err(CliError::Usage("not a manual account".to_owned()));
-    };
-    history
-        .assertions
+    assertion_history(session, account_id, &[("filters", filters.to_string())])?
         .rows
         .into_iter()
         .find(|row| row.asserted_on == date)
         .map(|row| row.assertion_id)
         .ok_or_else(|| CliError::Usage(format!("no balance is recorded on {date}")))
+}
+
+fn assertion_history(
+    session: &Session,
+    account_id: &str,
+    query: &[(&str, String)],
+) -> Result<AssertionTable, CliError> {
+    let history: History = decode(session.get(&["accounts", account_id, "transactions"], query)?)?;
+    let History::Custom(history) = history else {
+        return Err(CliError::Usage("not a manual account".to_owned()));
+    };
+    Ok(history.assertions)
 }
 
 #[cfg(test)]

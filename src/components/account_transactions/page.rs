@@ -1,3 +1,4 @@
+use super::export::TransactionExportDialog;
 use super::filters::TransactionStatusFilterRow;
 use super::flow_summary::AccountFlowSummary;
 use super::helpers::{
@@ -110,6 +111,28 @@ pub(crate) fn AccountTransactions(
         DateRangeFilterEffect::ReplaceRoute(selection) => Some(selection),
     };
     let mut filter_state = use_signal(|| initial_filter.state.clone());
+    // A partially typed native date can be invalid while its value stays empty
+    // and no input or change event fires. Recheck after edits and toolbar resets.
+    let mut invalid_native_date = use_signal(|| false);
+    let mut check_dates = use_effect(move || {
+        if loading() || !cfg!(target_arch = "wasm32") {
+            return;
+        }
+        let invalid = web_sys::window()
+            .and_then(|window| window.document())
+            .and_then(|document| {
+                document
+                    .query_selector(
+                        "#account-transactions-start:invalid, #account-transactions-end:invalid",
+                    )
+                    .ok()
+                    .flatten()
+            })
+            .is_some();
+        if *invalid_native_date.peek() != invalid {
+            invalid_native_date.set(invalid);
+        }
+    });
     let mut pending_route_selection = use_signal(|| initial_pending_route_selection);
     let mut pending_transactions_reload = use_signal(|| None::<DateRangeSelection>);
     let mut filters = use_signal(ActiveFilters::default);
@@ -316,6 +339,19 @@ pub(crate) fn AccountTransactions(
     let validation_message = filter_state_snapshot
         .validation_message()
         .map(str::to_string);
+    let export_disabled = loading()
+        || invalid_native_date()
+        || pending_route_selection().is_some()
+        || pending_transactions_reload().is_some()
+        || validation_message.is_some()
+        || start_input_value
+            != current_route_selection
+                .start_query_value()
+                .unwrap_or_default()
+        || end_input_value
+            != current_route_selection
+                .end_query_value()
+                .unwrap_or_default();
     rsx! {
         document::Stylesheet { href: WALLETS_CSS }
 
@@ -929,21 +965,43 @@ pub(crate) fn AccountTransactions(
                 }
             }
 
-            if matches!(response(), Some(WalletAccountHistoryResponse::Native(_))) {
+            if let Some(WalletAccountHistoryResponse::Native(data)) = response() {
                 div { class: "card",
                     div { class: "card-body",
+                        onkeyup: move |_| check_dates.mark_dirty(),
+                        oninput: move |_| check_dates.mark_dirty(),
+                        onfocusout: move |_| check_dates.mark_dirty(),
+                        onclick: move |_| check_dates.mark_dirty(),
                         DateRangeToolbar {
                             start_input_id: "account-transactions-start".to_string(),
                             start_input_value,
                             end_input_id: "account-transactions-end".to_string(),
                             end_input_value,
-                                                                                    validation_message,
+                            validation_message,
                             disable_date_inputs: loading(),
                             year_label,
                             disable_previous_year,
                             disable_next_year,
                             show_this_year,
                             custom_range_open,
+                            right_side_extension: if !cfg!(feature = "desktop")
+                                && data.asset == SyncedAssetId::Bitcoin && data.account_id == account_id {
+                                Some(rsx! {
+                                    TransactionExportDialog {
+                                        key: "{account_id}",
+                                        account_id,
+                                        account: data.account_label.unwrap_or_else(|| account_id.to_string()),
+                                        wallet: data.wallet_label,
+                                        selection: current_route_selection,
+                                        timezone,
+                                        coverage: data.bitcoin_history_coverage,
+                                        paused: data.transaction_sync_pause_reason.is_some(),
+                                        disabled: export_disabled,
+                                    }
+                                })
+                            } else {
+                                None
+                            },
                             on_start_change: move |value| {
                                 dispatch_date_range_filter_event(
                                     DateRangeFilterPolicy::OptionalRange,

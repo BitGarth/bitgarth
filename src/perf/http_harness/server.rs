@@ -36,7 +36,13 @@ impl InProcessServer {
     pub(super) async fn start(
         runtime_context: Arc<crate::runtime_context::RuntimeContext>,
     ) -> Result<Self, PerfError> {
-        let router = axum::Router::new()
+        let router = axum::Router::new();
+        #[cfg(all(any(test, not(feature = "desktop")), not(bitgarth_db_unit_only)))]
+        let router = router.route(
+            "/_app/user/exports/transactions",
+            crate::backend::transaction_download_route(),
+        );
+        let router = router
             .register_server_functions()
             .layer(axum::Extension(Arc::clone(&runtime_context)))
             .layer(axum::middleware::from_fn(move |request, next| {

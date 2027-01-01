@@ -77,12 +77,22 @@ fn ensure_permission(
     }
 }
 
-fn expire_record(record: &ClientCapabilityRecord, now: Timestamp) -> Result<(), ApiErrorEnvelope> {
-    crate::auth::lifecycle::shutdown_expired_client_capability(
-        record.user_id,
-        record.capability_id,
-        now,
-    )
+async fn expire_record(
+    record: &ClientCapabilityRecord,
+    now: Timestamp,
+) -> Result<(), ApiErrorEnvelope> {
+    let (user_id, capability_id) = (record.user_id, record.capability_id);
+    #[cfg(any(test, feature = "dev-config"))]
+    let runtime = crate::runtime_context::current_runtime_context();
+    // Both entering shutdown and draining active leases can wait for another
+    // request to resume on this executor. Finish both even on disconnect.
+    tokio::task::spawn_blocking(move || {
+        #[cfg(any(test, feature = "dev-config"))]
+        let _guard = runtime.map(crate::runtime_context::push_default_runtime_context);
+        crate::auth::lifecycle::shutdown_expired_client_capability(user_id, capability_id, now)
+    })
+    .await
+    .map_err(|_| ApiErrorEnvelope::internal())?
     .map_err(|error| {
         tracing::error!(
             user_id = %record.user_id,
@@ -138,7 +148,7 @@ fn client_key_open_mode(
     }
 }
 
-fn authorize_client_request(
+async fn authorize_client_request(
     headers: &HeaderMap,
     required_permission: ClientPermission,
 ) -> Result<AuthorizedClientRequest, ApiErrorEnvelope> {
@@ -157,7 +167,7 @@ fn authorize_client_request(
         return Err(unauthorized());
     }
     if record_is_expired(&initial, now) {
-        expire_record(&initial, now)?;
+        expire_record(&initial, now).await?;
         return Err(unauthorized());
     }
     ensure_permission(Some(initial.effective_permission()), required_permission)?;
@@ -190,7 +200,7 @@ fn authorize_client_request(
     let rechecked_at = Timestamp::now();
     if record_is_expired(&record, rechecked_at) {
         drop(lease);
-        expire_record(&record, rechecked_at)?;
+        expire_record(&record, rechecked_at).await?;
         return Err(unauthorized());
     }
     ensure_permission(Some(record.effective_permission()), required_permission)?;
@@ -215,7 +225,7 @@ fn authorize_client_request(
     let activity_at = Timestamp::now();
     if record_is_expired(&record, activity_at) {
         drop(lease);
-        expire_record(&record, activity_at)?;
+        expire_record(&record, activity_at).await?;
         return Err(unauthorized());
     }
     let active = crate::db::record_client_capability_activity(
@@ -343,7 +353,7 @@ fn serialize_projection(mut projection: WalletBalanceProjection) -> WalletBalanc
 
 async fn wallet_balances(request: Request) -> Response {
     let authorized =
-        match authorize_client_request(request.headers(), ClientPermission::BalancesRead) {
+        match authorize_client_request(request.headers(), ClientPermission::BalancesRead).await {
             Ok(authorized) => authorized,
             Err(error) => {
                 tracing::warn!(
@@ -375,7 +385,7 @@ async fn wallet_balances(request: Request) -> Response {
     (StatusCode::OK, Json(serialize_projection(projection))).into_response()
 }
 
-async fn no_store(request: axum::extract::Request, next: Next) -> Response {
+pub(super) async fn no_store(request: axum::extract::Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     response.headers_mut().insert(
         header::CACHE_CONTROL,

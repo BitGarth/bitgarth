@@ -1,3 +1,6 @@
+#[cfg(any(test, not(feature = "desktop")))]
+mod bitcoin;
+
 #[cfg(any(
     test,
     all(
@@ -9,3 +12,6 @@
     )
 ))]
 pub(crate) mod hledger;
+
+#[cfg(any(test, not(feature = "desktop")))]
+pub(crate) mod transaction_csv;

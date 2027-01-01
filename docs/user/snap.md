@@ -33,8 +33,15 @@ bitgarth-cli auth login http://127.0.0.1:8080/ --allow-insecure-http
 bitgarth-cli balance
 ```
 
-For encrypted wallet archives, choose a path the Snap can access, such as
-`~/snap/bitgarth-cli/common/wallet-data.zip`.
+For encrypted wallet archives, choose a path the Snap can access. An existing
+directory gets the generated archive filename based on the local date.
+
+```sh
+bitgarth-cli export wallet-data -o ~/snap/bitgarth-cli/common/
+```
+
+Use the path printed on stderr with `bitgarth-cli import wallet-data -i <FILE>`
+when you want to import the archive.
 
 The package provides `bitgarth-cli`. If you want the shorter `bitgarth`
 command, enable a local alias:

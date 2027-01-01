@@ -644,6 +644,10 @@ fn main() {
                 "/_app/user/exports/hledger/download",
                 axum::routing::post(backend::download_hledger),
             )
+            .route(
+                "/_app/user/exports/transactions",
+                backend::transaction_download_route(),
+            )
             .route("/api/v1/build", axum::routing::get(backend::current_build))
             .serve_dioxus_application(dioxus::server::ServeConfig::new(), App)
             .layer(axum::extract::DefaultBodyLimit::max(

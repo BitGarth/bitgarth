@@ -18,6 +18,8 @@ pub(super) const SCENARIO_WALLETS_EMPTY_READ: &str = "wallets-empty-read";
 pub(super) const SCENARIO_WALLETS_LARGE_READ: &str = "wallets-large-read";
 pub(super) const SCENARIO_ACCOUNT_TRANSACTIONS_LARGE_READ: &str = "account-transactions-large-read";
 pub(super) const SCENARIO_UTXO_TRANSACTIONS_LARGE_READ: &str = "utxo-transactions-large-read";
+pub(super) const SCENARIO_BITCOIN_TRANSACTION_CSV: &str = "bitcoin-transaction-csv";
+pub(super) const STATEMENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 pub(super) const SCENARIO_SYNC_STATE_LARGE_READ: &str = "sync-state-large-read";
 pub(super) const SCENARIO_AUTH_RESTORE_DURING_USER_DB_LOAD: &str =
     "auth-restore-during-user-db-load";
@@ -35,6 +37,7 @@ pub(super) const DATASET_SYNC_OVERLAP_HEAVY: &str = "sync-overlap-heavy";
 pub(super) const DATASET_WALLETS_MANY_ACCOUNTS: &str = "wallets-many-accounts";
 pub(super) const DATASET_ACCOUNT_TRANSACTIONS_HEAVY: &str = "account-transactions-heavy";
 pub(super) const DATASET_UTXO_TRANSACTIONS_HEAVY: &str = "utxo-transactions-heavy";
+pub(super) const DATASET_BITCOIN_STATEMENT: &str = "bitcoin-statement-10000";
 pub(super) const DATASET_SYNC_STATE_MANY_ADDRESSES: &str = "sync-state-many-addresses";
 
 pub(super) const DATASET_SHAPE_AUTH_RESTORE_CROSS_USER: &str =
@@ -130,6 +133,23 @@ pub(super) fn resolve_scenario(id: &str) -> Result<PerfScenarioDefinition, PerfE
                 median_ms: Some(13.0),
                 p95_ms: Some(17.0),
                 max_ms: Some(20.0),
+                max_error_count: Some(0),
+                strict: true,
+            },
+        }),
+        SCENARIO_BITCOIN_TRANSACTION_CSV => Ok(PerfScenarioDefinition {
+            id: SCENARIO_BITCOIN_TRANSACTION_CSV,
+            name: "Bitcoin Transaction CSV",
+            endpoint_or_flow: "POST /_app/user/exports/transactions",
+            default_dataset_id: DATASET_BITCOIN_STATEMENT,
+            default_dataset_shape: "bitcoin-statement-10000-confirmed-20000-raw-versions",
+            default_warmup_iterations: 0,
+            default_measured_iterations: 1,
+            default_concurrency: DEFAULT_CONCURRENCY,
+            budget: PerfBudget {
+                median_ms: None,
+                p95_ms: None,
+                max_ms: Some(STATEMENT_TIMEOUT.as_secs_f64() * 1_000.0),
                 max_error_count: Some(0),
                 strict: true,
             },
@@ -317,6 +337,14 @@ pub(super) fn sync_workload_profile_for_scenario(
 #[cfg(all(test, not(bitgarth_db_unit_only)))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn statement_timeout_matches_the_five_minute_budget() {
+        let scenario = resolve_scenario(SCENARIO_BITCOIN_TRANSACTION_CSV)
+            .expect("CSV scenario should resolve");
+        assert_eq!(STATEMENT_TIMEOUT.as_secs(), 300);
+        assert_eq!(scenario.budget.max_ms, Some(300_000.0));
+    }
 
     #[test]
     fn heavy_sync_workload_profile_scales_beyond_baseline_overlap() {

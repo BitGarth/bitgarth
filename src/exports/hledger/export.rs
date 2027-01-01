@@ -18,6 +18,10 @@ use super::queries::{
 };
 use crate::amounts::{UnsignedAmount, format_unsigned_amount_fixed};
 use crate::db::with_db;
+use crate::exports::bitcoin::{
+    BitcoinStep, ChainError, order_bitcoin_native_transactions, verify_native_ledger_chain,
+    verify_native_ledger_from,
+};
 use crate::hledger_owner::hledger_owner_segments_from_username;
 #[cfg(test)]
 use crate::hledger_owner::{normalize_owner_directory_segment, normalize_owner_posting_segment};
@@ -769,8 +773,27 @@ fn prepare_account_transactions_for_export(
     allow_unasserted_native_window: bool,
 ) -> Result<bool, ExportEngineError> {
     transactions.sort_by(compare_export_transactions);
-    if is_bitcoin && !allow_unasserted_native_window {
-        order_bitcoin_native_transactions(account_id, transactions)?;
+    if !allow_unasserted_native_window {
+        if is_bitcoin {
+            let rows: Vec<_> = transactions.iter().filter_map(native_step).collect();
+            let order = order_bitcoin_native_transactions(&rows)
+                .map_err(|error| chain_error(account_id, error))?;
+            verify_native_ledger_chain(&rows, &order)
+                .map_err(|error| chain_error(account_id, error))?;
+
+            // The initial sort puts every native row before the manual and provider assertions.
+            if !order.is_sorted() {
+                let ordered: Vec<_> = order
+                    .into_iter()
+                    .map(|index| transactions[index].clone())
+                    .collect();
+                for (slot, transaction) in transactions.iter_mut().zip(ordered) {
+                    *slot = transaction;
+                }
+            }
+        } else {
+            verify_non_bitcoin_chain(account_id, transactions)?;
+        }
     }
     let mut last_year = None;
     let reversed_year = is_bitcoin
@@ -794,94 +817,31 @@ fn prepare_account_transactions_for_export(
                 native.closing_balance = None;
             }
         }
-    } else {
-        verify_native_ledger_chain(account_id, transactions)?;
     }
     Ok(unasserted)
 }
 
-fn order_bitcoin_native_transactions(
-    account_id: WalletAccountId,
-    transactions: &mut [ExportAccountTransaction],
-) -> Result<(), ExportEngineError> {
-    let native_count = transactions
-        .iter()
-        .take_while(|transaction| matches!(transaction, ExportAccountTransaction::Native(_)))
-        .count();
-    transactions[..native_count].sort_by(|left, right| match (left, right) {
-        (ExportAccountTransaction::Native(left), ExportAccountTransaction::Native(right)) => left
-            .block_height
-            .cmp(&right.block_height)
-            .then(left.occurred_at.cmp(&right.occurred_at))
-            .then(left.tx_hash.cmp(&right.tx_hash)),
-        _ => std::cmp::Ordering::Equal,
-    });
-
-    let mut previous_balance = None;
-    let mut start = 0;
-    while start < native_count {
-        let height = match &transactions[start] {
-            ExportAccountTransaction::Native(native) => native.block_height,
-            _ => unreachable!(),
-        };
-        let end = (start..native_count)
-            .find(|&index| matches!(&transactions[index], ExportAccountTransaction::Native(native) if native.block_height != height))
-            .unwrap_or(native_count);
-        let group = transactions[start..end].to_vec();
-        let mut edges = Vec::with_capacity(group.len());
-        let mut degree = HashMap::<i128, i32>::new();
-        let mut outgoing = HashMap::<i128, Vec<usize>>::new();
-        for (index, transaction) in group.iter().enumerate() {
-            let ExportAccountTransaction::Native(native) = transaction else {
-                unreachable!()
-            };
-            let closing = native
-                .closing_balance
-                .and_then(|value| i128::try_from(value.value()).ok())
-                .ok_or_else(|| ExportEngineError::Invariant(format!(
-                    "Bitcoin ledger row lacks a representable closing balance for account {account_id}"
-                )))?;
-            let opening = closing.checked_sub(native.balance_delta).ok_or_else(|| {
-                ExportEngineError::Invariant(format!(
-                    "Bitcoin ledger opening balance overflow for account {account_id}"
-                ))
-            })?;
-            edges.push((opening, closing));
-            *degree.entry(opening).or_default() += 1;
-            *degree.entry(closing).or_default() -= 1;
-            outgoing.entry(opening).or_default().push(index);
+impl<'a> From<&'a AggregatedAccountTransaction> for BitcoinStep<'a> {
+    fn from(row: &'a AggregatedAccountTransaction) -> Self {
+        Self {
+            txid: &row.tx_hash,
+            block_height: row.block_height,
+            occurred_at: row.occurred_at,
+            balance_delta: row.balance_delta,
+            closing_balance: row.closing_balance,
         }
-        for indices in outgoing.values_mut() {
-            indices.reverse();
-        }
-        let initial = previous_balance.unwrap_or_else(|| {
-            degree
-                .iter()
-                .find_map(|(&balance, &difference)| (difference == 1).then_some(balance))
-                .unwrap_or(edges[0].0)
-        });
-        let mut stack = vec![(initial, None)];
-        let mut ordered = Vec::with_capacity(group.len());
-        while let Some(&(balance, _)) = stack.last() {
-            if let Some(index) = outgoing.get_mut(&balance).and_then(Vec::pop) {
-                stack.push((edges[index].1, Some(index)));
-            } else if let Some((_, Some(index))) = stack.pop() {
-                ordered.push(index);
-            }
-        }
-        if ordered.len() != group.len() {
-            return Err(ExportEngineError::Invariant(format!(
-                "Bitcoin ledger chain cannot be ordered for account {account_id}"
-            )));
-        }
-        ordered.reverse();
-        previous_balance = ordered.last().map(|&index| edges[index].1);
-        for (offset, index) in ordered.into_iter().enumerate() {
-            transactions[start + offset] = group[index].clone();
-        }
-        start = end;
     }
-    Ok(())
+}
+
+fn native_step(transaction: &ExportAccountTransaction) -> Option<BitcoinStep<'_>> {
+    match transaction {
+        ExportAccountTransaction::Native(row) => Some(row.into()),
+        ExportAccountTransaction::ManualAssertion(_) => None,
+    }
+}
+
+fn chain_error(account_id: WalletAccountId, error: ChainError) -> ExportEngineError {
+    ExportEngineError::Invariant(format!("ledger chain: {error} for account {account_id}"))
 }
 
 fn map_custom_balance_assertion_rows(
@@ -968,70 +928,18 @@ fn compare_export_transactions(
     }
 }
 
-fn verify_native_ledger_chain(
+fn verify_non_bitcoin_chain(
     account_id: WalletAccountId,
     transactions: &[ExportAccountTransaction],
 ) -> Result<(), ExportEngineError> {
-    let mut previous_closing: Option<i128> = None;
-    for tx in transactions {
-        let ExportAccountTransaction::Native(native) = tx else {
-            continue;
-        };
-        let closing = native
-            .closing_balance
-            .map(|value| i128::try_from(value.value()))
-            .transpose()
-            .map_err(|_| {
-                ExportEngineError::Invariant(format!(
-                    "ledger chain: closing balance out of range for account {account_id} tx {}",
-                    native.tx_hash
-                ))
-            })?
-            .ok_or_else(|| {
-                ExportEngineError::Invariant(format!(
-                    "ledger chain: confirmed row missing closing balance for account {account_id} tx {}",
-                    native.tx_hash
-                ))
-            })?;
-        if closing < 0 {
-            return Err(ExportEngineError::Invariant(format!(
-                "ledger chain: negative closing balance for account {account_id} tx {}",
-                native.tx_hash
-            )));
-        }
-        match previous_closing {
-            Some(prev) => {
-                let expected = prev.checked_add(native.balance_delta).ok_or_else(|| {
-                    ExportEngineError::Invariant(format!(
-                        "ledger chain: balance overflow for account {account_id} tx {}",
-                        native.tx_hash
-                    ))
-                })?;
-                if expected != closing {
-                    return Err(ExportEngineError::Invariant(format!(
-                        "ledger chain desync for account {account_id} tx {}: expected {expected}, got {closing}",
-                        native.tx_hash
-                    )));
-                }
-            }
-            None => {
-                let opening = closing.checked_sub(native.balance_delta).ok_or_else(|| {
-                    ExportEngineError::Invariant(format!(
-                        "ledger chain: implied opening overflow for account {account_id} tx {}",
-                        native.tx_hash
-                    ))
-                })?;
-                if opening < 0 {
-                    return Err(ExportEngineError::Invariant(format!(
-                        "ledger chain: negative implied opening for account {account_id} tx {}",
-                        native.tx_hash
-                    )));
-                }
-            }
-        }
-        previous_closing = Some(closing);
-    }
-    Ok(())
+    let mut rows = transactions.iter().filter_map(native_step).peekable();
+    let Some(first) = rows.peek() else {
+        return Ok(());
+    };
+    let opening = first
+        .implied_opening()
+        .map_err(|error| chain_error(account_id, error))?;
+    verify_native_ledger_from(rows, opening).map_err(|error| chain_error(account_id, error))
 }
 
 fn map_account_transaction_ledger_row(
@@ -1390,37 +1298,10 @@ fn implied_native_opening_balance(
     account_id: WalletAccountId,
     transaction: &AggregatedAccountTransaction,
 ) -> Result<UnsignedAmount, ExportEngineError> {
-    let closing = transaction
-        .closing_balance
-        .map(|value| i128::try_from(value.value()))
-        .transpose()
-        .map_err(|_| {
-            ExportEngineError::Invariant(format!(
-                "ledger chain: closing balance out of range for account {account_id} tx {}",
-                transaction.tx_hash
-            ))
-        })?
-        .ok_or_else(|| {
-            ExportEngineError::Invariant(format!(
-                "ledger chain: confirmed row missing closing balance for account {account_id} tx {}",
-                transaction.tx_hash
-            ))
-        })?;
-    let opening = closing
-        .checked_sub(transaction.balance_delta)
-        .ok_or_else(|| {
-            ExportEngineError::Invariant(format!(
-                "ledger chain: implied opening overflow for account {account_id} tx {}",
-                transaction.tx_hash
-            ))
-        })?;
-    let opening = u128::try_from(opening).map_err(|_| {
-        ExportEngineError::Invariant(format!(
-            "ledger chain: negative implied opening for account {account_id} tx {}",
-            transaction.tx_hash
-        ))
-    })?;
-    Ok(UnsignedAmount::from_u128(opening))
+    let opening = BitcoinStep::from(transaction)
+        .implied_opening()
+        .map_err(|error| chain_error(account_id, error))?;
+    Ok(UnsignedAmount::from_u128(opening as u128))
 }
 
 fn native_transactions_in_bucket(
@@ -2033,7 +1914,7 @@ mod test_helpers {
         txs: &[ExportAccountTransaction],
         expected: &str,
     ) {
-        let err = verify_native_ledger_chain(account_id, txs).unwrap_err();
+        let err = verify_non_bitcoin_chain(account_id, txs).unwrap_err();
         let message = format!("{err}");
         assert!(
             message.contains("ledger chain"),
@@ -2171,7 +2052,7 @@ mod pure_tests {
             native_tx(account_id, "a", 600, 600, Some(1), None),
             native_tx(account_id, "b", -100, 500, Some(2), None),
         ];
-        assert!(verify_native_ledger_chain(account_id, &txs).is_ok());
+        assert!(verify_non_bitcoin_chain(account_id, &txs).is_ok());
     }
 
     #[test]
@@ -2321,6 +2202,98 @@ mod pure_tests {
     }
 
     #[test]
+    fn bitcoin_first_block_round_trip() {
+        let account_id = WalletAccountId::new();
+        for (receipt, spend) in [("a", "b"), ("b", "a")] {
+            let mut transactions = [
+                native_tx(account_id, receipt, 100_000, 100_000, Some(100), None),
+                native_tx(account_id, spend, -100_000, 0, Some(100), None),
+            ];
+            assert!(
+                !prepare_account_transactions_for_export(
+                    account_id,
+                    &mut transactions,
+                    true,
+                    false
+                )
+                .expect("complete first block should export")
+            );
+            let rows = native_transactions_in_bucket(&transactions);
+            let ordered_deltas: Vec<_> = rows.iter().map(|row| row.balance_delta).collect();
+            let closings: Vec<_> = rows
+                .iter()
+                .map(|row| row.closing_balance.expect("assertion").value())
+                .collect();
+            assert_eq!(ordered_deltas, [100_000, -100_000]);
+            assert_eq!(closings, [100_000, 0]);
+        }
+    }
+
+    #[test]
+    fn bitcoin_reversed_year_validates_before_suppression() {
+        let account_id = WalletAccountId::new();
+        let row = |hash, delta, closing, height| {
+            let time = if height == 100 {
+                "2026-01-01T00:00:01Z"
+            } else {
+                "2025-12-31T23:59:59Z"
+            };
+            native_tx_at(
+                account_id,
+                hash,
+                delta,
+                Some(UnsignedAmount::from_u128(closing)),
+                NativeTxOrder {
+                    occurred_at: time.parse().expect("fixture time"),
+                    ..native_tx_order(Some(height), None, None)
+                },
+            )
+        };
+        let mut valid = [
+            row("a", 100_000, 100_000, 100),
+            row("b", 20_000, 120_000, 101),
+        ];
+        assert!(
+            prepare_account_transactions_for_export(account_id, &mut valid, true, false)
+                .expect("valid reversal should export without assertions")
+        );
+        let rows = native_transactions_in_bucket(&valid);
+        assert_eq!(
+            rows.iter().map(|row| row.balance_delta).collect::<Vec<_>>(),
+            [100_000, 20_000]
+        );
+        assert!(rows.iter().all(|row| row.closing_balance.is_none()));
+
+        let mut invalid = [
+            row("a", -100_000, 0, 100),
+            row("b", 100_000, 100_000, 100),
+            row("c", -100_000, 0, 100),
+            row("d", 20_000, 20_000, 101),
+        ];
+        let error = prepare_account_transactions_for_export(account_id, &mut invalid, true, false)
+            .expect_err("visiting every edge does not prove continuity");
+        assert!(error.to_string().contains("desync"), "{error}");
+        assert!(
+            native_transactions_in_bucket(&invalid)
+                .iter()
+                .all(|row| row.closing_balance.is_some())
+        );
+    }
+
+    #[test]
+    fn nonzero_opening_is_invalid_only_for_complete_bitcoin() {
+        let account_id = WalletAccountId::new();
+        let mut rows = [native_tx(account_id, "a", 50, 150, Some(100), None)];
+        assert!(
+            prepare_account_transactions_for_export(account_id, &mut rows, true, false).is_err()
+        );
+        assert!(
+            !prepare_account_transactions_for_export(account_id, &mut rows, false, false)
+                .expect("other native assets may have an implied opening")
+        );
+    }
+
+    #[test]
     fn hledger_preparation_omits_assertions_when_bitcoin_years_reverse() {
         let account_id = WalletAccountId::new();
         let mut transactions = vec![
@@ -2458,7 +2431,7 @@ mod pure_tests {
             ),
         ];
         txs.sort_by(compare_export_transactions);
-        assert!(verify_native_ledger_chain(account_id, &txs).is_ok());
+        assert!(verify_non_bitcoin_chain(account_id, &txs).is_ok());
     }
 
     #[test]
@@ -2811,6 +2784,215 @@ mod tests {
 
         assert_eq!(opening, UnsignedAmount::from_u128(100));
         assert_eq!(closing, UnsignedAmount::from_u128(150));
+    }
+
+    fn bitcoin_journal_fixture(rows: &[(&str, i64, &str, i64)]) -> UserId {
+        let user_id = UserId::new();
+        let now = fixed_time(23, 11);
+        initialize_user_db_for_test(user_id).expect("initialize user db");
+        insert_test_user(user_id, "owner", now);
+        let raw = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
+        let address = crate::wallets::BtcAddress::parse(
+            &RawBtcAddress::new(raw.to_string()),
+            Network::Mainnet,
+        )
+        .expect("fixture address");
+        let tracked = TrackedAddress::parse(raw).expect("tracked address");
+        let account = crate::db::add_bitcoin_address_with_account_label(
+            user_id,
+            &address,
+            Network::Mainnet,
+            None,
+            Some(&wallet_label("Wallet")),
+            Some(&account_label("Savings")),
+            now,
+        )
+        .expect("create Bitcoin account");
+        let mut records: Vec<SyncTransactionRecord> = Vec::new();
+        for &(hash, height, time, delta) in rows {
+            let mut record = SyncTransactionRecord {
+                tx_hash: TxHash::parse(&hash.repeat(64)).expect("fixture txid"),
+                status: ChainTransactionStatus::Confirmed,
+                block_height: Some(height),
+                block_hash: Some(format!("block-{height}")),
+                block_time: Some(time.parse().expect("fixture timestamp")),
+                fee_amount: Some(0),
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+            };
+            if delta < 0 {
+                record.inputs.push(SyncTransactionInputRecord {
+                    input_index: 0,
+                    prev_tx_hash: records.last().expect("previous receipt").tx_hash.clone(),
+                    prev_output_index: 0,
+                    prev_address: Some(tracked.clone()),
+                    value_amount: Some(-delta),
+                });
+            } else {
+                record.outputs.push(SyncTransactionOutputRecord {
+                    output_index: 0,
+                    raw_address: Some(tracked.clone()),
+                    script_pubkey_hex: "0014751e76e8199196d454941c45d1b3a323f1433bd6".into(),
+                    value_amount: delta,
+                });
+            }
+            records.push(record);
+        }
+        reconcile_address_transactions(
+            user_id,
+            SyncedAssetId::Bitcoin,
+            Network::Mainnet,
+            &records,
+            now,
+        )
+        .expect("reconcile Bitcoin transactions");
+        publish_complete_bitcoin_ledger(
+            user_id,
+            account.account_id,
+            account.address_id,
+            u32::try_from(rows.len()).expect("fixture count"),
+            101,
+            now,
+        );
+        user_id
+    }
+
+    #[test]
+    fn bitcoin_generated_first_block_round_trip() {
+        let time = "2026-01-01T00:00:01Z";
+        let account = "assets:Owner:Wallet:Savings";
+        for (receipt, spend) in [("a", "b"), ("b", "a")] {
+            let _runtime = acquire_test_runtime().expect("test runtime");
+            let user_id = bitcoin_journal_fixture(&[
+                (receipt, 100, time, 100_000),
+                (spend, 100, time, -100_000),
+            ]);
+            let temp = TempExportRoot::new();
+            let dir = temp.hledger_dir(user_id);
+            export_all_accounts_to_dir(user_id, &dir, "owner", "Owner").expect("export");
+            let account_dir = dir.join("owner/Wallet/Savings");
+            let opening =
+                std::fs::read_to_string(account_dir.join("2026-opening.j.txt")).expect("opening");
+            assert!(
+                opening.contains(&format!("{account}    0.00000000 BTC")),
+                "{opening}"
+            );
+            let journal = std::fs::read_to_string(account_dir.join("journal/2026/2026.j.txt"))
+                .expect("journal");
+            let receipt = receipt.repeat(64);
+            let spend = spend.repeat(64);
+            assert!(
+                journal.find(&receipt).expect("receipt") < journal.find(&spend).expect("spend")
+            );
+            assert!(
+                hledger_transaction_block_by_hash(&journal, &receipt)
+                    .contains("    0.00100000 BTC = 0.00100000 BTC")
+            );
+            assert!(
+                hledger_transaction_block_by_hash(&journal, &spend)
+                    .contains("    -0.00100000 BTC = 0.00000000 BTC")
+            );
+            let hledger = |args: &[&str]| {
+                let output = std::process::Command::new("hledger")
+                    .arg("-f")
+                    .arg(account_dir.join("2026-include.j.txt"))
+                    .args(args)
+                    .output()
+                    .expect("run hledger");
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                String::from_utf8(output.stdout).expect("hledger output")
+            };
+            hledger(&["check", "assertions"]);
+            let balance = hledger(&["balance", "-E", account]);
+            assert!(
+                balance
+                    .lines()
+                    .any(|line| line.split_whitespace().eq(["0", account])),
+                "{balance}"
+            );
+        }
+    }
+
+    #[test]
+    fn bitcoin_later_year_carries_positive_closing() {
+        let _runtime = acquire_test_runtime().expect("test runtime");
+        let user_id = bitcoin_journal_fixture(&[
+            ("a", 100, "2025-12-31T23:59:59Z", 100_000),
+            ("b", 101, "2026-01-01T00:00:01Z", 20_000),
+        ]);
+        let temp = TempExportRoot::new();
+        let dir = temp.hledger_dir(user_id);
+        export_all_accounts_to_dir(user_id, &dir, "owner", "Owner").expect("export");
+        let opening = std::fs::read_to_string(dir.join("owner/Wallet/Savings/2026-opening.j.txt"))
+            .expect("opening");
+        assert!(
+            opening.contains("assets:Owner:Wallet:Savings    0.00100000 BTC"),
+            "{opening}"
+        );
+    }
+
+    #[test]
+    fn bitcoin_reversed_year_rejects_broken_export_before_publication() {
+        let _runtime = acquire_test_runtime().expect("test runtime");
+        let january = "2026-01-01T00:00:01Z";
+        let user_id = bitcoin_journal_fixture(&[
+            ("b", 100, january, 100_000),
+            ("a", 100, january, -100_000),
+            ("c", 100, january, 100_000),
+            ("d", 101, "2025-12-31T23:59:59Z", 20_000),
+        ]);
+        // Start with just the two confirmed receipts, 0 → 100,000 → 120,000.
+        with_user_db_mut_for_test(user_id, |conn| {
+            conn.execute(
+                "UPDATE account_transaction_ledger SET status = 'dropped' WHERE tx_hash IN (?1, ?2)",
+                ["a".repeat(64), "b".repeat(64)],
+            ).expect("exclude the round trip");
+        });
+        let temp = TempExportRoot::new();
+        let dir = temp.hledger_dir(user_id);
+        let export = || export_all_accounts_to_dir(user_id, &dir, "owner", "Owner");
+        let result = export().expect("valid reversal should export");
+        assert_eq!(result.transactions_exported, 2);
+        let account_dir = dir.join("owner/Wallet/Savings");
+        for (year, delta) in [("2025", "0.00020000"), ("2026", "0.00100000")] {
+            let journal =
+                std::fs::read_to_string(account_dir.join(format!("journal/{year}/{year}.j.txt")))
+                    .expect("journal");
+            assert!(journal.contains(&format!("assets:Owner:Wallet:Savings    {delta} BTC")));
+            assert!(!journal.contains(" = "));
+            assert!(!account_dir.join(format!("{year}-opening.j.txt")).exists());
+            assert!(!account_dir.join(format!("{year}-closing.j.txt")).exists());
+        }
+        let prior = account_dir.join("journal/2026/2026.j.txt");
+        let saved = std::fs::read(&prior).expect("prior export");
+        with_user_db_mut_for_test(user_id, |conn| {
+            conn.execute(
+                "UPDATE account_transaction_ledger SET status = 'confirmed'",
+                [],
+            )
+            .expect("restore the round trip");
+            conn.execute(
+                "UPDATE account_transaction_ledger SET tx_type = 'send', balance_delta_negative = 1,
+                 closing_balance_lo = 0 WHERE tx_hash = ?1",
+                ["c".repeat(64)],
+            ).expect("duplicate spend");
+            conn.execute(
+                "UPDATE account_transaction_ledger SET closing_balance_lo = 20000 WHERE block_height = 101",
+                [],
+            ).expect("new closing");
+        });
+        let mut archive = std::io::Cursor::new(Vec::new());
+        let err = export_all_accounts_to_zip(user_id, "owner", "Owner", None, &mut archive, None)
+            .map(|(_, counts)| counts)
+            .expect_err("invalid reversal must not produce an archive");
+        assert!(err.to_string().contains("desync"), "{err}");
+        assert!(archive.into_inner().is_empty());
+        assert_eq!(export().expect_err("refuse broken re-export"), err);
+        assert_eq!(std::fs::read(prior).expect("prior export intact"), saved);
     }
 
     fn insert_test_user(user_id: UserId, username: &str, timestamp: jiff::Timestamp) {

@@ -337,6 +337,56 @@ pub(crate) fn load_current_raw_mempool_transaction_heads(
     })
 }
 
+/// Consume only current observations for the selected account and transaction
+/// batch. The callback borrows the SQLite blob for one row and returns false
+/// to stop early when the batch must be retried with fewer transactions.
+#[cfg(any(test, not(feature = "desktop")))]
+pub(in crate::db) fn visit_account_mempool_heads(
+    conn: &rusqlite::Connection,
+    account: crate::wallets::DigitalAssetAccountId,
+    network: Network,
+    txids: &[&TxHash],
+    mut visit: impl FnMut(TxHash, &str, &[u8]) -> bool,
+) -> Result<(), DbError> {
+    let placeholders = std::iter::repeat_n("?", txids.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!(
+        "SELECT v.txid, s.normalized_source_key, v.payload_bytes
+         FROM digital_asset_addresses a
+         JOIN source_connections s ON s.current_digital_asset_address_id = a.id
+             AND s.normalized_source_key = a.address_normalized
+             AND s.network = a.network AND s.integration = 'mempool'
+         JOIN raw_mempool_transaction_versions v ON v.source_connection_id = s.id
+             AND v.network = s.network
+         WHERE a.account_id = ?1 AND a.network = ?2 AND a.asset_id = 'bitcoin'
+           AND v.txid IN ({placeholders})
+           AND NOT EXISTS (
+               SELECT 1 FROM raw_mempool_transaction_versions newer
+               WHERE newer.supersedes_raw_version_id = v.id
+           )"
+    );
+    let error = |e| DbError::from_rusqlite_error("Failed to load statement evidence", e);
+    let mut statement = conn.prepare(&sql).map_err(error)?;
+    let account_id = account.to_string();
+    let bindings = [account_id.as_str(), network.as_str()]
+        .into_iter()
+        .chain(txids.iter().map(|hash| hash.as_str()));
+    let mut rows = statement
+        .query(rusqlite::params_from_iter(bindings))
+        .map_err(error)?;
+    while let Some(row) = rows.next().map_err(error)? {
+        let txid = TxHash::parse(&row.get::<_, String>(0).map_err(error)?)
+            .map_err(|_| DbError::new("Invalid statement transaction ID"))?;
+        let source = row.get::<_, String>(1).map_err(error)?;
+        let bytes = row.get_ref(2).map_err(error)?.as_blob().unwrap_or_default();
+        if !visit(txid, &source, bytes) {
+            break;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn insert_raw_mempool_tx_version(
     user_id: UserId,
     request: InsertRawMempoolTransactionVersionRequest,

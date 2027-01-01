@@ -83,12 +83,15 @@ pub(crate) use api_error::ApiErrorEnvelope;
 pub(crate) use auth::{AuthError, auth_entry, change_password, login, logout, me, register};
 #[cfg(all(
     feature = "server",
-    any(
-        all(not(test), not(feature = "desktop")),
-        all(test, not(bitgarth_db_unit_only))
-    )
+    any(test, not(feature = "desktop")),
+    not(bitgarth_db_unit_only)
 ))]
-pub(crate) use exports::download_hledger;
+pub(crate) use exports::transactions::TransactionDownload;
+#[cfg(all(test, feature = "server", not(bitgarth_db_unit_only)))]
+pub(crate) use exports::transactions::server::TEST_DOWNLOAD_LIMIT;
+pub(crate) use exports::transactions::{
+    HistoryCoverage, TRANSACTION_CSV_HEADER, TransactionExportRequest, TransactionSummary,
+};
 pub(crate) use exports::{
     ConfirmPremiumTransferRequest, DescribeWalletDataImportRequest, ExportError,
     ExportWalletDataRequest, ImportResultView, ImportWalletDataRequest,
@@ -97,6 +100,14 @@ pub(crate) use exports::{
     WalletDataImportDescription, confirm_premium_transfer, describe_wallet_data_import,
     export_wallet_data, get_wallet_data_export_options, import_wallet_data,
 };
+#[cfg(all(
+    feature = "server",
+    any(
+        all(not(test), not(feature = "desktop")),
+        all(test, not(bitgarth_db_unit_only))
+    )
+))]
+pub(crate) use exports::{download_hledger, transaction_download_route};
 pub(crate) use pairing::{
     ApprovePairingRequest, DenyPairingRequest, LimitPairedClientRequest, PairedClientView,
     PairingReviewResponse, RevokePairedClientRequest, approve_pairing, deny_pairing,

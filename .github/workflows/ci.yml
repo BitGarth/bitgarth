@@ -3,6 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: '17 5 * * *'
 
 permissions:
   contents: read
@@ -13,6 +15,18 @@ env:
   HLEDGER_LINUX_X64_SHA256: "c71ee88571ef2595ba11b84ba3e38f50fa930c85956a805155790f24ad318e15"
 
 jobs:
+  advisories:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          cargo install cargo-deny --version 0.20.2 --locked
+          cargo deny fetch all
+          cargo deny --locked check advisories
+
   dioxus-installer:
     name: Dioxus installer (${{ matrix.os }})
     strategy:
@@ -63,6 +77,7 @@ jobs:
           bash tests/test_docker_build.sh
 
   verify:
+    if: github.event_name == 'push'
     name: Run all tests
     runs-on: ubuntu-24.04
     steps:

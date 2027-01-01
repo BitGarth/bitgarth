@@ -12,19 +12,29 @@ use crate::db::{self, AccountTransactionFlowRow, DbError, PriceOverrideRecord};
 use crate::models::{CurrencyCode, UserId};
 use crate::report_dates::{DateBoundaryKind, local_report_date_to_utc_boundary};
 use crate::services::price_overrides::PriceSubject;
-use crate::transactions::{AccountTransactionDirection, ChainTransactionStatus};
+use crate::transactions::{AccountTransactionDirection, ChainTransactionStatus, PriceSource};
 use crate::wallets::{
     AccountFlowFiatView, AccountFlowSummaryView, Network, SyncedAssetId, TransactionFiatView,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ResolvedQuote {
+    pub(crate) rate: Decimal,
+    pub(crate) source: PriceSource,
+}
+
 /// Prices keyed by the exact timestamp they were resolved for.
 pub(crate) struct TransactionPrices {
     pub(crate) currency: CurrencyCode,
-    prices: HashMap<Timestamp, Decimal>,
+    prices: HashMap<Timestamp, ResolvedQuote>,
 }
 
 impl TransactionPrices {
     fn price_at(&self, at: Timestamp) -> Option<Decimal> {
+        self.quote_at(at).map(|quote| quote.rate)
+    }
+
+    pub(crate) fn quote_at(&self, at: Timestamp) -> Option<ResolvedQuote> {
         self.prices.get(&at).copied()
     }
 }
@@ -73,7 +83,10 @@ pub(crate) fn resolve_transaction_prices(
         let day_start =
             local_report_date_to_utc_boundary(local_date, timezone, DateBoundaryKind::StartOfDay);
         let price = match same_day_override_price(&overrides, day_start, at) {
-            Some(price) => Some(price),
+            Some(rate) => Some(ResolvedQuote {
+                rate,
+                source: PriceSource::User,
+            }),
             None => match &prices_db {
                 Some(conn) => match daily.get(&local_date) {
                     Some(cached) => *cached,
@@ -92,7 +105,11 @@ pub(crate) fn resolve_transaction_prices(
                     }
                 },
                 None => None,
-            },
+            }
+            .map(|rate| ResolvedQuote {
+                rate,
+                source: PriceSource::CoinGeckoDaily,
+            }),
         };
         if let Some(price) = price {
             prices.insert(at, price);
@@ -440,7 +457,15 @@ mod tests {
             currency: eur(),
             prices: rows
                 .iter()
-                .map(|row| (row.occurred_at, dec("50000")))
+                .map(|row| {
+                    (
+                        row.occurred_at,
+                        ResolvedQuote {
+                            rate: dec("50000"),
+                            source: PriceSource::User,
+                        },
+                    )
+                })
                 .collect(),
         };
 
@@ -491,7 +516,13 @@ mod tests {
         ];
         let prices = TransactionPrices {
             currency: eur(),
-            prices: HashMap::from([(at("2026-01-01T10:00:00Z"), dec("1"))]),
+            prices: HashMap::from([(
+                at("2026-01-01T10:00:00Z"),
+                ResolvedQuote {
+                    rate: dec("1"),
+                    source: PriceSource::User,
+                },
+            )]),
         };
 
         let summary = summarize_flows(&rows, Some(&prices), 8)

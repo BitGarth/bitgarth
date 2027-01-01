@@ -1095,9 +1095,9 @@ pub(super) fn collect_entries_for_account(
 }
 
 #[derive(Debug, Clone, Copy)]
-struct BitcoinCoverageCandidate {
-    coverage: BitcoinAccountHistoryCoverage,
-    repair_pending: bool,
+pub(super) struct BitcoinCoverageCandidate {
+    pub(super) coverage: BitcoinAccountHistoryCoverage,
+    pub(super) repair_pending: bool,
 }
 
 pub(crate) fn load_bitcoin_history_repair_pending(
@@ -1131,10 +1131,55 @@ fn load_candidate_bitcoin_history_coverage(
     entries: &[LedgerBuildEntry],
     mask_pending_repair: bool,
 ) -> Result<BitcoinCoverageCandidate, DbError> {
-    let repair_pending = load_bitcoin_history_repair_pending(conn, account_id)?;
-    if entries.iter().any(|entry| {
+    let missing_height = entries.iter().any(|entry| {
         entry.status == ChainTransactionStatus::Confirmed && entry.block_height.is_none()
-    }) {
+    });
+    bitcoin_coverage_candidate(
+        conn,
+        account_id,
+        missing_height,
+        mask_pending_repair,
+        |address_id| {
+            conn.query_row(
+                "SELECT COUNT(*)
+                 FROM (
+                    SELECT ct.tx_hash
+                    FROM chain_transactions ct
+                    JOIN transaction_inputs ti ON ti.tx_id = ct.id
+                    WHERE ct.asset_id = 'bitcoin'
+                      AND ct.network = ?2
+                      AND ct.status = 'confirmed'
+                      AND ti.address_id = ?1
+                    UNION
+                    SELECT ct.tx_hash
+                    FROM chain_transactions ct
+                    JOIN transaction_outputs txo ON txo.tx_id = ct.id
+                    WHERE ct.asset_id = 'bitcoin'
+                      AND ct.network = ?2
+                      AND ct.status = 'confirmed'
+                      AND txo.address_id = ?1
+                 )",
+                params![address_id, network.as_str()],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|err| {
+                DbError::new(format!(
+                    "Failed to count canonical Bitcoin address history: {err}"
+                ))
+            })
+        },
+    )
+}
+
+pub(super) fn bitcoin_coverage_candidate(
+    conn: &rusqlite::Connection,
+    account_id: DigitalAssetAccountId,
+    missing_height: bool,
+    mask_pending_repair: bool,
+    canonical_count: impl Fn(&str) -> Result<i64, DbError>,
+) -> Result<BitcoinCoverageCandidate, DbError> {
+    let repair_pending = load_bitcoin_history_repair_pending(conn, account_id)?;
+    if missing_height {
         return Ok(BitcoinCoverageCandidate {
             coverage: BitcoinAccountHistoryCoverage::Syncing,
             repair_pending,
@@ -1249,35 +1294,7 @@ fn load_candidate_bitcoin_history_coverage(
                 repair_pending,
             });
         };
-        let canonical_count = conn
-            .query_row(
-                "SELECT COUNT(*)
-                 FROM (
-                    SELECT ct.tx_hash
-                    FROM chain_transactions ct
-                    JOIN transaction_inputs ti ON ti.tx_id = ct.id
-                    WHERE ct.asset_id = 'bitcoin'
-                      AND ct.network = ?2
-                      AND ct.status = 'confirmed'
-                      AND ti.address_id = ?1
-                    UNION
-                    SELECT ct.tx_hash
-                    FROM chain_transactions ct
-                    JOIN transaction_outputs txo ON txo.tx_id = ct.id
-                    WHERE ct.asset_id = 'bitcoin'
-                      AND ct.network = ?2
-                      AND ct.status = 'confirmed'
-                      AND txo.address_id = ?1
-                 )",
-                params![address_id, network.as_str()],
-                |row| row.get::<_, i64>(0),
-            )
-            .map_err(|err| {
-                DbError::new(format!(
-                    "Failed to count canonical Bitcoin address history: {err}"
-                ))
-            })?;
-        if proof_count != canonical_count {
+        if proof_count != canonical_count(&address_id)? {
             return Ok(BitcoinCoverageCandidate {
                 coverage: BitcoinAccountHistoryCoverage::Syncing,
                 repair_pending,
@@ -1342,7 +1359,7 @@ pub(in crate::db) fn bitcoin_account_has_complete_history_proof_for_repair(
     ) && has_current_mempool_account_integration_success(conn, account_id)?)
 }
 
-fn has_current_mempool_account_integration_success(
+pub(super) fn has_current_mempool_account_integration_success(
     conn: &rusqlite::Connection,
     account_id: DigitalAssetAccountId,
 ) -> Result<bool, DbError> {

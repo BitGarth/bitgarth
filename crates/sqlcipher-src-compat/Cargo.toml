@@ -6,4 +6,4 @@ license = "AGPL-3.0-only"
 publish = false
 
 [dependencies]
-patched-sqlcipher-src = { package = "sqlcipher-src", version = "=420.0.0" }
+patched-sqlcipher-src = { package = "sqlcipher-src", version = "=422.0.0" }

@@ -17,7 +17,7 @@ exclude = ["crates/sqlcipher-src-compat"]
 sqlcipher-src = { path = "crates/sqlcipher-src-compat" }
 
 [workspace.package]
-version = "0.5.1"
+version = "0.6.0"
 license = "AGPL-3.0-only"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

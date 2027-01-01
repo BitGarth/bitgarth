@@ -45,6 +45,14 @@ pub(super) fn execute_scenario(
     measured_iterations: u32,
 ) -> Result<ScenarioExecutionResult, PerfError> {
     match scenario.id {
+        #[cfg(all(any(test, not(feature = "desktop")), not(bitgarth_db_unit_only)))]
+        super::scenarios::SCENARIO_BITCOIN_TRANSACTION_CSV => execute_statement_download(
+            session,
+            manifest,
+            concurrency,
+            warmup_iterations,
+            measured_iterations,
+        ),
         SCENARIO_WALLETS_EMPTY_READ
         | SCENARIO_WALLETS_LARGE_READ
         | SCENARIO_ACCOUNT_TRANSACTIONS_LARGE_READ
@@ -140,6 +148,143 @@ fn execute_simple_request_scenario(
     let notes = scenario_validation_notes(session, scenario, manifest)?;
 
     Ok(ScenarioExecutionResult { outcomes, notes })
+}
+
+#[cfg(all(any(test, not(feature = "desktop")), not(bitgarth_db_unit_only)))]
+fn execute_statement_download(
+    session: &PerfSession,
+    manifest: &PerfDatasetManifest,
+    concurrency: u32,
+    warmup_iterations: u32,
+    measured_iterations: u32,
+) -> Result<ScenarioExecutionResult, PerfError> {
+    use super::datasets::{STATEMENT_CONFIRMED_COUNT, STATEMENT_EXTERNAL_ADDRESS};
+    use super::http_client::build_perf_client_with_timeout;
+    use super::scenarios::STATEMENT_TIMEOUT;
+    use crate::backend::TRANSACTION_CSV_HEADER;
+    use crate::wallets::WalletAccountId;
+
+    if measured_iterations == 0 {
+        return Err(PerfError::usage(
+            "the CSV scenario needs a measured download",
+        ));
+    }
+    if crate::traces::is_tracing_enabled() {
+        return Err(PerfError::usage(
+            "disable HTTP trace capture for the CSV download",
+        ));
+    }
+    let account = manifest
+        .primary_account_id
+        .map(WalletAccountId::from)
+        .ok_or_else(|| PerfError::usage("missing statement account"))?;
+    let clients = (0..concurrency_as_usize(concurrency)?)
+        .map(|_| build_perf_client_with_timeout(session.user_id, Some(STATEMENT_TIMEOUT)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let url = endpoint_url(&session.base_url, "_app/user/exports/transactions");
+    let request = json!({"account_id": account});
+    let download = |client: &crate::traces::client::TracedBlockingClient| {
+        let started = std::time::Instant::now();
+        let response = send_authenticated_post_json(
+            client,
+            url.clone(),
+            &session.cookie_header,
+            &request,
+            "Bitcoin CSV download",
+        )?;
+        let latency_ms = started.elapsed().as_secs_f64() * 1_000.0;
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(PerfError::HttpClient(format!(
+                "Bitcoin CSV returned {}",
+                response.status()
+            )));
+        }
+        let body = response.into_bytes();
+        let result: crate::backend::TransactionDownload = serde_json::from_slice(&body)
+            .map_err(|_| PerfError::Json("invalid Bitcoin CSV response".to_string()))?;
+        // Fixture labels contain quotes and commas but no newlines. Balance precedes all quoted fields.
+        let rows = STATEMENT_CONFIRMED_COUNT as usize;
+        let last = result.csv.lines().next_back().unwrap_or_default();
+        if !result.file_name.ends_with(".csv")
+            || result.summary.account_id != account
+            || result.summary.rows != rows
+            || result.summary.pending_rows != 0
+            || result.summary.balance_reliability.final_count != rows
+            || result.summary.partial_address_rows != 0
+            || !result.csv.starts_with(TRANSACTION_CSV_HEADER)
+            || !result.csv.ends_with("\r\n")
+            || result.csv.lines().count() != rows + 1
+            || last.split(',').nth(4) != Some("10.00139940")
+            || !last.contains(r#""Perf ""Bitcoin"", Statement""#)
+            || !last.contains(&format!(",complete,{STATEMENT_EXTERNAL_ADDRESS},"))
+            || !last.contains(r#"""value"":""0.00020000"",""owned"":false"#)
+        {
+            return Err(PerfError::HttpClient(
+                "incomplete Bitcoin statement download".to_string(),
+            ));
+        }
+        Ok((
+            RequestOutcome {
+                latency_ms,
+                success: true,
+            },
+            result.csv.len(),
+            body.len(),
+        ))
+    };
+    let mut outcomes = Vec::new();
+    let mut max_csv_bytes = 0;
+    let mut max_json_bytes = 0;
+    for iteration in 0..u64::from(warmup_iterations) + u64::from(measured_iterations) {
+        std::thread::scope(|scope| {
+            let handles = clients
+                .iter()
+                .map(|client| scope.spawn(move || download(client)))
+                .collect::<Vec<_>>();
+            for handle in handles {
+                let (outcome, csv_bytes, json_bytes) = handle.join().map_err(|_| {
+                    PerfError::HttpClient("statement worker panicked".to_string())
+                })??;
+                if iteration >= u64::from(warmup_iterations) {
+                    outcomes.push(outcome);
+                    max_csv_bytes = max_csv_bytes.max(csv_bytes);
+                    max_json_bytes = max_json_bytes.max(json_bytes);
+                }
+            }
+            Ok::<_, PerfError>(())
+        })?;
+    }
+    let notes = vec![statement_notes(&outcomes, max_csv_bytes, max_json_bytes)];
+    Ok(ScenarioExecutionResult { outcomes, notes })
+}
+
+#[cfg(all(any(test, not(feature = "desktop")), not(bitgarth_db_unit_only)))]
+fn statement_notes(outcomes: &[RequestOutcome], csv_bytes: usize, json_bytes: usize) -> String {
+    if let [only] = outcomes {
+        return format!(
+            "csv_bytes={csv_bytes} json_bytes={json_bytes} elapsed_ms={:.3}",
+            only.latency_ms
+        );
+    }
+    let mean_ms = outcomes.iter().map(|o| o.latency_ms).sum::<f64>() / outcomes.len() as f64;
+    format!("max_csv_bytes={csv_bytes} max_json_bytes={json_bytes} mean_elapsed_ms={mean_ms:.3}")
+}
+
+#[cfg(all(test, feature = "server", not(bitgarth_db_unit_only)))]
+#[test]
+fn statement_notes_cover_every_measured_download() {
+    let outcomes = [10.0, 40.0, 20.0, 50.0].map(|latency_ms| RequestOutcome {
+        latency_ms,
+        success: true,
+    });
+    assert_eq!(
+        statement_notes(&outcomes[..1], 100, 120),
+        "csv_bytes=100 json_bytes=120 elapsed_ms=10.000"
+    );
+    assert_eq!(
+        statement_notes(&outcomes, 100, 120),
+        "max_csv_bytes=100 max_json_bytes=120 mean_elapsed_ms=30.000"
+    );
 }
 
 fn run_export_workload(

@@ -180,9 +180,7 @@ impl ProfileStore {
         let path = profile_store_path()?;
         match validate_profile_directories(&path) {
             Ok(()) => {}
-            Err(ProfileError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(Self::empty());
-            }
+            Err(error) if error.is_not_found() => return Ok(Self::empty()),
             Err(error) => return Err(error),
         }
         Self::load_from(&path)
@@ -191,12 +189,13 @@ impl ProfileStore {
     pub(crate) fn load_from(path: &Path) -> Result<Self, ProfileError> {
         let mut file = match platform::open_secure_file(path) {
             Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::empty()),
-            Err(error) => return Err(ProfileError::Io(error)),
+            Err(error) if error.is_not_found() => return Ok(Self::empty()),
+            Err(error) => return Err(error),
         };
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).map_err(ProfileError::Io)?;
-        Self::from_slice(&bytes)
+        file.read_to_end(&mut bytes)
+            .map_err(ProfileError::io_at(path))?;
+        Self::from_slice(&bytes).map_err(|error| error.at(path))
     }
 
     /// Create the private profile directory so a later save cannot fail.
@@ -224,9 +223,7 @@ impl ProfileStore {
     pub(crate) fn rename_saved(old: &str, new: &str) -> Result<RenameResult, ProfileError> {
         let path = profile_store_path()?;
         ensure_profile_directory(&path)?;
-        let lock =
-            platform::open_lock_file(&path.with_extension("lock")).map_err(ProfileError::Io)?;
-        lock.lock().map_err(ProfileError::Io)?;
+        let _lock = lock_store(&path)?;
         let mut store = Self::load_from(&path)?;
         let result = store.rename(old, new)?;
         if result == RenameResult::Renamed {
@@ -236,10 +233,10 @@ impl ProfileStore {
     }
 
     pub(crate) fn save_to(&self, path: &Path) -> Result<(), ProfileError> {
-        self.validate()?;
+        self.validate().map_err(|error| error.at(path))?;
         let bytes = serde_json::to_vec_pretty(self)
-            .map_err(|_| ProfileError::Invalid("profile store could not be encoded"))?;
-        platform::atomic_write(path, &bytes).map_err(ProfileError::Io)
+            .map_err(|_| ProfileError::Invalid("profile store could not be encoded").at(path))?;
+        platform::atomic_write(path, &bytes)
     }
 
     pub(crate) fn insert(&mut self, profile: Profile) -> Result<(), ProfileError> {
@@ -316,55 +313,59 @@ impl ProfileStore {
     }
 
     pub(crate) fn select(&self, name: Option<&str>) -> Result<&Profile, ProfileSelectionError> {
+        self.selected_index(name).map(|index| &self.profiles[index])
+    }
+
+    fn selected_index(&self, name: Option<&str>) -> Result<usize, ProfileSelectionError> {
+        if self.profiles.is_empty() {
+            return Err(ProfileSelectionError::Empty);
+        }
+        let index_of = |name| {
+            self.profiles
+                .iter()
+                .position(|profile| profile.name == name)
+        };
         if let Some(name) = name {
-            return self.profile(name).ok_or_else(|| {
-                ProfileSelectionError(format!(
-                    "unknown profile: {name}. {}",
-                    self.selection_guidance()
-                ))
-            });
+            return index_of(name).ok_or(ProfileSelectionError::Unknown);
         }
-        if let Some(profile) = self.default.as_deref().and_then(|name| self.profile(name)) {
-            return Ok(profile);
+        if let Some(index) = self.default.as_deref().and_then(index_of) {
+            return Ok(index);
         }
-        match self.profiles.as_slice() {
-            [profile] => Ok(profile),
-            [] => Err(ProfileSelectionError(
-                "not logged in to any BitGarth server".to_owned(),
-            )),
-            _ => Err(ProfileSelectionError(self.selection_guidance())),
+        if self.profiles.len() == 1 {
+            Ok(0)
+        } else {
+            Err(ProfileSelectionError::Multiple)
         }
     }
 
-    /// Move the selected profile out of the store.
+    /// Move the selected profile out, or return the store for selection guidance.
     pub(crate) fn into_selected(
         mut self,
         name: Option<&str>,
-    ) -> Result<Profile, ProfileSelectionError> {
-        let selected = self.select(name)?.name.clone();
-        let index = self
-            .profiles
-            .iter()
-            .position(|profile| profile.name == selected)
-            .ok_or_else(|| ProfileSelectionError(self.selection_guidance()))?;
-        Ok(self.profiles.swap_remove(index))
+    ) -> Result<Profile, (ProfileSelectionError, Self)> {
+        match self.selected_index(name) {
+            Ok(index) => Ok(self.profiles.swap_remove(index)),
+            Err(reason) => Err((reason, self)),
+        }
     }
 
-    fn selection_guidance(&self) -> String {
+    pub(crate) fn choice_lines(&self) -> Vec<String> {
         let mut names: Vec<&str> = self
             .profiles
             .iter()
             .map(|profile| profile.name.as_str())
             .collect();
         names.sort_unstable();
-        if names.is_empty() {
-            "no profiles are configured".to_owned()
-        } else {
-            format!(
-                "choose one with --profile <NAME> or set a default with `bitgarth auth switch <NAME>`; available profiles: {}",
-                names.join(", ")
-            )
-        }
+        names
+            .into_iter()
+            .map(|name| {
+                if self.default_name() == Some(name) {
+                    format!("{name} (default)")
+                } else {
+                    name.to_owned()
+                }
+            })
+            .collect()
     }
 
     fn validate(&self) -> Result<(), ProfileError> {
@@ -397,12 +398,18 @@ fn mutate_store_at<T>(
     path: &Path,
     mutate: impl FnOnce(&mut ProfileStore) -> Result<T, ProfileError>,
 ) -> Result<T, ProfileError> {
-    let lock = platform::open_lock_file(&path.with_extension("lock")).map_err(ProfileError::Io)?;
-    lock.lock().map_err(ProfileError::Io)?;
+    let _lock = lock_store(path)?;
     let mut store = ProfileStore::load_from(path)?;
     let result = mutate(&mut store)?;
     store.save_to(path)?;
     Ok(result)
+}
+
+fn lock_store(path: &Path) -> Result<std::fs::File, ProfileError> {
+    let path = path.with_extension("lock");
+    let lock = platform::open_lock_file(&path)?;
+    lock.lock().map_err(ProfileError::io_at(&path))?;
+    Ok(lock)
 }
 
 impl Profile {
@@ -541,35 +548,54 @@ fn profile_store_path() -> Result<PathBuf, ProfileError> {
 }
 
 fn ensure_profile_directory(path: &Path) -> Result<(), ProfileError> {
-    let cli_dir = path
-        .parent()
-        .ok_or(ProfileError::Invalid("invalid profile store path"))?;
-    let bitgarth_dir = cli_dir
-        .parent()
-        .ok_or(ProfileError::Invalid("invalid profile store path"))?;
+    let cli_dir = profile_parent(path)?;
+    let bitgarth_dir = profile_parent(cli_dir)?;
     // The OS config directory (such as ~/.config) may not exist yet.
     if let Some(config_dir) = bitgarth_dir.parent() {
-        std::fs::create_dir_all(config_dir).map_err(ProfileError::Io)?;
+        std::fs::create_dir_all(config_dir).map_err(ProfileError::io_at(config_dir))?;
     }
-    platform::ensure_secure_directory(bitgarth_dir).map_err(ProfileError::Io)?;
-    platform::ensure_secure_directory(cli_dir).map_err(ProfileError::Io)
+    platform::ensure_secure_directory(bitgarth_dir).map_err(ProfileError::io_at(bitgarth_dir))?;
+    platform::ensure_secure_directory(cli_dir).map_err(ProfileError::io_at(cli_dir))
 }
 
 fn validate_profile_directories(path: &Path) -> Result<(), ProfileError> {
-    let cli_dir = path
-        .parent()
-        .ok_or(ProfileError::Invalid("invalid profile store path"))?;
-    let bitgarth_dir = cli_dir
-        .parent()
-        .ok_or(ProfileError::Invalid("invalid profile store path"))?;
-    platform::validate_secure_directory(bitgarth_dir).map_err(ProfileError::Io)?;
-    platform::validate_secure_directory(cli_dir).map_err(ProfileError::Io)
+    let cli_dir = profile_parent(path)?;
+    let bitgarth_dir = profile_parent(cli_dir)?;
+    platform::validate_secure_directory(bitgarth_dir).map_err(ProfileError::io_at(bitgarth_dir))?;
+    platform::validate_secure_directory(cli_dir).map_err(ProfileError::io_at(cli_dir))
+}
+
+fn profile_parent(path: &Path) -> Result<&Path, ProfileError> {
+    path.parent()
+        .ok_or_else(|| ProfileError::Invalid("invalid profile store path").at(path))
 }
 
 #[derive(Debug)]
 pub(crate) enum ProfileError {
     Io(io::Error),
     Invalid(&'static str),
+    At { path: PathBuf, source: Box<Self> },
+}
+
+impl ProfileError {
+    fn at(self, path: &Path) -> Self {
+        Self::At {
+            path: path.to_owned(),
+            source: Box::new(self),
+        }
+    }
+
+    fn io_at(path: &Path) -> impl Fn(io::Error) -> Self + '_ {
+        |error| Self::Io(error).at(path)
+    }
+
+    fn is_not_found(&self) -> bool {
+        match self {
+            Self::Io(error) => error.kind() == io::ErrorKind::NotFound,
+            Self::At { source, .. } => source.is_not_found(),
+            Self::Invalid(_) => false,
+        }
+    }
 }
 
 impl fmt::Display for ProfileError {
@@ -577,23 +603,35 @@ impl fmt::Display for ProfileError {
         match self {
             Self::Io(error) => write!(formatter, "profile storage error: {error}"),
             Self::Invalid(message) => formatter.write_str(message),
+            Self::At { path, source } => write!(formatter, "{source} at {}", path.display()),
         }
     }
 }
 
-impl std::error::Error for ProfileError {}
-
-pub(crate) struct ProfileSelectionError(String);
-
-impl fmt::Display for ProfileSelectionError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
+impl std::error::Error for ProfileError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::At { source, .. } => Some(source.as_ref()),
+            Self::Invalid(_) => None,
+        }
     }
 }
 
-impl fmt::Debug for ProfileSelectionError {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ProfileSelectionError {
+    Empty,
+    Unknown,
+    Multiple,
+}
+
+impl fmt::Display for ProfileSelectionError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self, formatter)
+        formatter.write_str(match self {
+            Self::Empty => "not logged in to any BitGarth server",
+            Self::Unknown => "unknown profile",
+            Self::Multiple => "Multiple saved profiles. Choose one with --profile <NAME>.",
+        })
     }
 }
 
@@ -608,6 +646,8 @@ mod platform {
 
     use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    use super::{ProfileError, profile_parent};
 
     const DIRECTORY_MODE: u32 = 0o700;
     const FILE_MODE: u32 = 0o600;
@@ -630,77 +670,79 @@ mod platform {
         validate_directory_metadata(&directory.metadata()?)
     }
 
-    pub(super) fn open_secure_file(path: &Path) -> io::Result<File> {
-        let parent = path.parent().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "profile path has no parent")
-        })?;
-        validate_secure_directory(parent)?;
+    pub(super) fn open_secure_file(path: &Path) -> Result<File, ProfileError> {
+        let parent = profile_parent(path)?;
+        validate_secure_directory(parent).map_err(ProfileError::io_at(parent))?;
+        let store_error = ProfileError::io_at(path);
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW)
-            .open(path)?;
-        let metadata = file.metadata()?;
+            .open(path)
+            .map_err(&store_error)?;
+        let metadata = file.metadata().map_err(&store_error)?;
         if !metadata.is_file()
             || metadata.uid() != unsafe { libc::geteuid() }
             || metadata.mode() & 0o777 != FILE_MODE
         {
-            return Err(io::Error::new(
+            return Err(store_error(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "profile store must be an owner-only regular file",
-            ));
+            )));
         }
         Ok(file)
     }
 
-    pub(super) fn open_lock_file(path: &Path) -> io::Result<File> {
-        let parent = path.parent().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "profile path has no parent")
-        })?;
-        validate_secure_directory(parent)?;
+    pub(super) fn open_lock_file(path: &Path) -> Result<File, ProfileError> {
+        let parent = profile_parent(path)?;
+        validate_secure_directory(parent).map_err(ProfileError::io_at(parent))?;
+        let lock_error = ProfileError::io_at(path);
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .mode(FILE_MODE)
             .custom_flags(libc::O_NOFOLLOW)
-            .open(path)?;
-        let metadata = file.metadata()?;
+            .open(path)
+            .map_err(&lock_error)?;
+        let metadata = file.metadata().map_err(&lock_error)?;
         if !metadata.is_file()
             || metadata.uid() != unsafe { libc::geteuid() }
             || metadata.mode() & 0o777 != FILE_MODE
         {
-            return Err(io::Error::new(
+            return Err(lock_error(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "profile lock must be an owner-only regular file",
-            ));
+            )));
         }
         Ok(file)
     }
 
-    pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let parent = path.parent().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "profile path has no parent")
-        })?;
+    pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), ProfileError> {
+        let parent = profile_parent(path)?;
+        let directory_error = ProfileError::io_at(parent);
         let parent_file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(parent)?;
-        validate_directory_metadata(&parent_file.metadata()?)?;
+            .open(parent)
+            .map_err(&directory_error)?;
+        let metadata = parent_file.metadata().map_err(&directory_error)?;
+        validate_directory_metadata(&metadata).map_err(&directory_error)?;
 
         match open_secure_file(path) {
             Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) if error.is_not_found() => {}
             Err(error) => return Err(error),
         }
 
-        let (temp_path, mut temp_file) = create_unique_temp(path)?;
+        let store_error = ProfileError::io_at(path);
+        let (temp_path, mut temp_file) = create_unique_temp(path).map_err(&store_error)?;
         let mut cleanup = TempCleanup(Some(temp_path.clone()));
-        temp_file.write_all(bytes)?;
-        temp_file.write_all(b"\n")?;
-        temp_file.sync_all()?;
-        fs::rename(&temp_path, path)?;
+        temp_file.write_all(bytes).map_err(&store_error)?;
+        temp_file.write_all(b"\n").map_err(&store_error)?;
+        temp_file.sync_all().map_err(&store_error)?;
+        fs::rename(&temp_path, path).map_err(store_error)?;
         cleanup.0 = None;
-        parent_file.sync_all()
+        parent_file.sync_all().map_err(directory_error)
     }
 
     fn create_unique_temp(path: &Path) -> io::Result<(PathBuf, File)> {
@@ -771,6 +813,8 @@ mod platform {
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, ReplaceFileW,
     };
 
+    use super::{ProfileError, profile_parent};
+
     pub(super) fn ensure_secure_directory(path: &Path) -> io::Result<()> {
         fs::create_dir(path).or_else(|error| {
             if error.kind() == io::ErrorKind::AlreadyExists {
@@ -787,64 +831,63 @@ mod platform {
         reject_reparse(path, true)
     }
 
-    pub(super) fn open_secure_file(path: &Path) -> io::Result<File> {
-        let parent = path.parent().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "profile path has no parent")
-        })?;
-        validate_secure_directory(parent)?;
+    pub(super) fn open_secure_file(path: &Path) -> Result<File, ProfileError> {
+        let parent = profile_parent(path)?;
+        validate_secure_directory(parent).map_err(ProfileError::io_at(parent))?;
+        let store_error = ProfileError::io_at(path);
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
-        let metadata = file.metadata()?;
+            .open(path)
+            .map_err(&store_error)?;
+        let metadata = file.metadata().map_err(&store_error)?;
         if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(io::Error::new(
+            return Err(store_error(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "profile store must be a non-reparse regular file",
-            ));
+            )));
         }
         Ok(file)
     }
 
-    pub(super) fn open_lock_file(path: &Path) -> io::Result<File> {
-        let parent = path.parent().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "profile path has no parent")
-        })?;
-        validate_secure_directory(parent)?;
+    pub(super) fn open_lock_file(path: &Path) -> Result<File, ProfileError> {
+        let parent = profile_parent(path)?;
+        validate_secure_directory(parent).map_err(ProfileError::io_at(parent))?;
+        let lock_error = ProfileError::io_at(path);
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
-        let metadata = file.metadata()?;
+            .open(path)
+            .map_err(&lock_error)?;
+        let metadata = file.metadata().map_err(&lock_error)?;
         if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(io::Error::new(
+            return Err(lock_error(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "profile lock must be a non-reparse regular file",
-            ));
+            )));
         }
-        protect_current_user(path)?;
+        protect_current_user(path).map_err(lock_error)?;
         Ok(file)
     }
 
-    pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let parent = path.parent().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "profile path has no parent")
-        })?;
-        reject_reparse(parent, true)?;
+    pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), ProfileError> {
+        let parent = profile_parent(path)?;
+        reject_reparse(parent, true).map_err(ProfileError::io_at(parent))?;
+        let store_error = ProfileError::io_at(path);
         match open_secure_file(path) {
-            Ok(_) => protect_current_user(path)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Ok(_) => protect_current_user(path).map_err(&store_error)?,
+            Err(error) if error.is_not_found() => {}
             Err(error) => return Err(error),
         }
 
-        let (temp_path, mut temp_file) = create_unique_temp(path)?;
+        let (temp_path, mut temp_file) = create_unique_temp(path).map_err(&store_error)?;
         let mut cleanup = TempCleanup(Some(temp_path.clone()));
-        protect_current_user(&temp_path)?;
-        temp_file.write_all(bytes)?;
-        temp_file.write_all(b"\n")?;
-        temp_file.sync_all()?;
+        protect_current_user(&temp_path).map_err(&store_error)?;
+        temp_file.write_all(bytes).map_err(&store_error)?;
+        temp_file.write_all(b"\n").map_err(&store_error)?;
+        temp_file.sync_all().map_err(&store_error)?;
         drop(temp_file);
 
         if path.exists() {
@@ -859,10 +902,10 @@ mod platform {
                 )
             };
             if replaced == 0 {
-                return Err(io::Error::last_os_error());
+                return Err(store_error(io::Error::last_os_error()));
             }
         } else {
-            fs::rename(&temp_path, path)?;
+            fs::rename(&temp_path, path).map_err(store_error)?;
         }
         cleanup.0 = None;
         Ok(())
@@ -937,7 +980,7 @@ mod platform {
 }
 
 #[cfg(windows)]
-mod windows_acl {
+pub(crate) mod windows_acl {
     use std::ffi::c_void;
     use std::io;
     use std::mem::size_of;
@@ -955,7 +998,7 @@ mod windows_acl {
     use windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-    pub(super) fn protect_current_user(path: &Path) -> io::Result<()> {
+    pub(crate) fn protect_current_user(path: &Path) -> io::Result<()> {
         let token = current_process_token()?;
         let result = apply_current_user_acl(path, token);
         unsafe {
@@ -1311,8 +1354,11 @@ mod tests {
 
     #[test]
     fn selection_infers_one_and_guides_zero_unknown_or_multiple() {
+        use super::ProfileSelectionError;
+
         let empty = ProfileStore::empty();
-        assert!(empty.select(None).is_err());
+        assert_eq!(empty.select(None).err(), Some(ProfileSelectionError::Empty));
+        assert!(empty.choice_lines().is_empty());
 
         let mut one = ProfileStore::empty();
         assert!(
@@ -1323,21 +1369,23 @@ mod tests {
             one.select(None).ok().map(|profile| profile.name.as_str()),
             Some("business")
         );
-        assert!(one.select(Some("missing")).is_err());
+        assert_eq!(
+            one.select(Some("missing")).err(),
+            Some(ProfileSelectionError::Unknown)
+        );
 
         assert!(
             one.insert(profile("alpha", "https://other.example/", "user-2"))
                 .is_ok()
         );
-        let error = one.select(None).err().map(|error| error.to_string());
         assert_eq!(
-            error.as_deref(),
-            Some(
-                "choose one with --profile <NAME> or set a default with `bitgarth auth switch <NAME>`; available profiles: alpha, business"
-            )
+            one.select(None).err(),
+            Some(ProfileSelectionError::Multiple)
         );
+        assert_eq!(one.choice_lines(), ["alpha", "business"]);
 
         assert!(one.set_default("alpha"));
+        assert_eq!(one.choice_lines(), ["alpha (default)", "business"]);
         assert!(!one.set_default("missing"));
         assert_eq!(
             one.select(None).ok().map(|profile| profile.name.as_str()),

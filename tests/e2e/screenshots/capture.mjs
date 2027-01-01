@@ -245,6 +245,20 @@ async function capturePage(page, pageDef, tier, outputPath) {
   await page.mouse.move(1, 1);
   if (tier.name === "desktop") {
     if (pageDef.frameMarketing) await pageDef.frameMarketing(page);
+    if (pageDef.name === "account-transactions") {
+      const empty = await page.locator(".transactions-table-view:visible").evaluate((table) => {
+        const rows = [...table.querySelectorAll("tbody tr")];
+        if (!rows.length) return ["no transaction rows"];
+        return [...table.querySelectorAll("thead th")]
+          .filter((_, i) => rows.every((row) => !row.cells[i]?.innerText.trim()))
+          .map((header) => header.innerText);
+      });
+      if (empty.length) {
+        const warning = "Review empty transaction columns: " + empty.join(", ");
+        console.warn(warning);
+        fs.writeFileSync(path.join(screenshotsDir, "review.txt"), warning);
+      }
+    }
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.mouse.move(1, 1);
     await page.screenshot({

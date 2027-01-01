@@ -84,20 +84,37 @@ pub(crate) fn epaint(style: Style, text: &str) -> String {
     paint_with(stderr_color(), style, &terminal_text(text))
 }
 
+/// A diagnostic should never determine the outcome of a command.
+pub(crate) fn diagnostic(message: std::fmt::Arguments<'_>) {
+    let _ = writeln!(std::io::stderr().lock(), "{message}");
+}
+
 pub(crate) fn success(message: &str) {
-    eprintln!("{} {}", epaint(Style::Green, "✓"), terminal_text(message));
+    diagnostic(format_args!(
+        "{} {}",
+        epaint(Style::Green, "✓"),
+        terminal_text(message)
+    ));
 }
 
 pub(crate) fn warn(message: &str) {
-    eprintln!("{} {}", epaint(Style::Yellow, "!"), terminal_text(message));
+    diagnostic(format_args!(
+        "{} {}",
+        epaint(Style::Yellow, "!"),
+        terminal_text(message)
+    ));
 }
 
 pub(crate) fn info(message: &str) {
-    eprintln!("{} {}", epaint(Style::Cyan, "›"), terminal_text(message));
+    diagnostic(format_args!(
+        "{} {}",
+        epaint(Style::Cyan, "›"),
+        terminal_text(message)
+    ));
 }
 
 pub(crate) fn hint(message: &str) {
-    eprintln!("  {}", epaint(Style::Dim, message));
+    diagnostic(format_args!("  {}", epaint(Style::Dim, message)));
 }
 
 /// Printed width of `text`, ignoring ANSI escapes.
@@ -398,10 +415,20 @@ pub(crate) fn stdin_is_interactive() -> bool {
     std::io::stdin().is_terminal()
 }
 
+fn write_prompt(question: &str) -> std::io::Result<()> {
+    let mut stderr = std::io::stderr().lock();
+    write!(
+        stderr,
+        "{} {}",
+        epaint(Style::Cyan, "?"),
+        terminal_text(question)
+    )?;
+    stderr.flush()
+}
+
 /// Ask for a line on stderr. Returns `None` at end of input.
 pub(crate) fn prompt(question: &str) -> std::io::Result<Option<String>> {
-    eprint!("{} {}", epaint(Style::Cyan, "?"), terminal_text(question));
-    std::io::stderr().flush()?;
+    write_prompt(question)?;
     let mut line = String::new();
     if std::io::stdin().lock().read_line(&mut line)? == 0 {
         return Ok(None);
@@ -417,12 +444,11 @@ pub(crate) fn confirm(question: &str) -> std::io::Result<bool> {
 
 /// Read a secret from the terminal without echoing it.
 pub(crate) fn prompt_secret(question: &str) -> std::io::Result<Option<String>> {
-    eprint!("{} {}", epaint(Style::Cyan, "?"), terminal_text(question));
-    std::io::stderr().flush()?;
+    write_prompt(question)?;
     let _guard = echo::disable()?;
     let mut line = String::new();
     let read = std::io::stdin().lock().read_line(&mut line)?;
-    eprintln!();
+    diagnostic(format_args!(""));
     if read == 0 {
         return Ok(None);
     }

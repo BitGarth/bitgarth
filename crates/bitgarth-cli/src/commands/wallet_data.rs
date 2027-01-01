@@ -8,7 +8,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use crate::context::{CliError, Context, decode};
+use super::files::{self, Policy};
+use crate::context::{CliError, Context};
 use crate::ui;
 
 const MAX_ARCHIVE_BYTES: usize = 10 * 1024 * 1024;
@@ -28,10 +29,18 @@ fn password(confirm: bool) -> Result<Zeroizing<String>, CliError> {
         first
     } else {
         let mut line = Zeroizing::new(String::new());
-        std::io::stdin().take(65537).read_to_string(&mut line)?;
+        std::io::stdin()
+            .take(65537)
+            .read_to_string(&mut line)
+            .map_err(|error| {
+                CliError::Failed(format!(
+                    "Could not read the archive password from stdin: {}",
+                    files::io_reason(&error)
+                ))
+            })?;
         if line.len() > 65536 {
             return Err(CliError::Usage(
-                "Archive password input is too long.".to_owned(),
+                "Archive password on stdin is too long.".to_owned(),
             ));
         }
         if line.ends_with('\n') {
@@ -68,69 +77,77 @@ fn is_encrypted_wallet_archive(bytes: &[u8]) -> bool {
         })
 }
 
-pub(super) fn export(context: &Context, file: &Path) -> Result<(), CliError> {
+fn archive_name(date: jiff::civil::Date) -> String {
+    format!("bitgarth-walletdata-{date}.zip")
+}
+
+pub(super) fn export(context: &Context, output: Option<&Path>) -> Result<(), CliError> {
     let session = context.session()?;
-    let dir = file
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    if file.try_exists().map_err(file_error)? {
-        return Err(CliError::Usage(
-            "The destination already exists. Choose a new file.".to_owned(),
-        ));
-    }
-    let mut staging = tempfile::NamedTempFile::new_in(dir).map_err(file_error)?;
+    let destination = files::destination(
+        output,
+        || Ok(archive_name(jiff::Zoned::now().date())),
+        Policy::New,
+    )?;
     let password = password(true)?;
     let raw = session.send(
         Method::POST,
         &["exports", "wallet-data"],
         &json!({"password":password.as_str()}),
     )?;
-    let download: Download = decode(raw)?;
-    let bytes = STANDARD.decode(download.zip_base64).map_err(|_| {
-        CliError::Failed("The server returned an invalid wallet archive.".to_owned())
-    })?;
+    let invalid_archive = || {
+        CliError::Failed(format!(
+            "The downloaded wallet archive for {} is invalid or unencrypted.",
+            destination.file.display()
+        ))
+    };
+    let download: Download = serde_json::from_value(raw).map_err(|_| invalid_archive())?;
+    let bytes = STANDARD
+        .decode(download.zip_base64)
+        .map_err(|_| invalid_archive())?;
     if download.summary["encrypted"] != true
-        || !is_encrypted_wallet_archive(&bytes)
         || bytes.len() > MAX_ARCHIVE_BYTES
+        || !is_encrypted_wallet_archive(&bytes)
     {
-        return Err(CliError::Failed(
-            "The server returned an invalid encrypted wallet archive.".to_owned(),
-        ));
+        return Err(invalid_archive());
     }
-    staging.write_all(&bytes).map_err(file_error)?;
-    staging.as_file().sync_all().map_err(file_error)?;
-    staging
-        .persist_noclobber(file)
-        .map_err(|error| file_error(error.error))?;
+    destination.save(|staged| staged.write_all(&bytes))?;
+    ui::success(&format!(
+        "Saved {} · Encrypted wallet-data archive",
+        destination.file.display()
+    ));
     if context.json() {
-        return context.print_json(&json!({"file":file, "summary":download.summary}));
+        return context.print_json(&json!({
+            "file": destination.file.to_string_lossy(), "summary": download.summary
+        }));
     }
-    ui::success("Saved the encrypted wallet-data ZIP.");
     Ok(())
 }
 
-fn file_error(error: std::io::Error) -> CliError {
-    CliError::Failed(format!("Wallet archive file error: {error}"))
-}
-
 pub(super) fn import(context: &Context, file: &Path) -> Result<(), CliError> {
+    if file == Path::new("-") {
+        return Err(CliError::Usage(
+            "Choose an archive file with --input because stdin is reserved for the archive password."
+                .to_owned(),
+        ));
+    }
     let session = context.session()?;
     let mut bytes = Vec::new();
     File::open(file)
-        .map_err(file_error)?
+        .map_err(|error| files::file_error("open the wallet archive", file, error))?
         .take((MAX_ARCHIVE_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
-        .map_err(file_error)?;
+        .map_err(|error| files::file_error("read the wallet archive", file, error))?;
     if bytes.len() > MAX_ARCHIVE_BYTES {
-        return Err(CliError::Usage(
-            "The wallet archive exceeds 10 MiB.".to_owned(),
-        ));
+        return Err(CliError::Usage(format!(
+            "The wallet archive {} exceeds 10 MiB.",
+            file.display()
+        )));
     }
     if !is_encrypted_wallet_archive(&bytes) {
-        return Err(CliError::Usage(
-            "Choose an encrypted wallet-data ZIP.".to_owned(),
-        ));
+        return Err(CliError::Usage(format!(
+            "Choose an encrypted wallet-data ZIP. The wallet archive {} is invalid or unencrypted.",
+            file.display()
+        )));
     }
     let password = password(false)?;
     let result = session.send(
@@ -154,4 +171,17 @@ pub(super) fn import(context: &Context, file: &Path) -> Result<(), CliError> {
         ui::hint("Blockchain sync was queued for the imported accounts.");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::archive_name;
+
+    #[test]
+    fn archive_options_name_has_date_without_username() {
+        assert_eq!(
+            archive_name(jiff::civil::date(2027, 1, 1)),
+            "bitgarth-walletdata-2027-01-01.zip"
+        );
+    }
 }

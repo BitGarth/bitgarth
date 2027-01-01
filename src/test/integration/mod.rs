@@ -297,6 +297,10 @@ fn build_test_server(
             axum::routing::post(crate::backend::download_hledger),
         )
         .route(
+            "/_app/user/exports/transactions",
+            crate::backend::transaction_download_route(),
+        )
+        .route(
             "/api/v1/build",
             axum::routing::get(crate::backend::current_build),
         )

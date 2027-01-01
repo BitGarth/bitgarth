@@ -1,4 +1,6 @@
+use jiff::{SignedDuration, Timestamp};
 use reqwest::Method;
+use serde::Deserialize;
 use serde_json::json;
 
 use super::date_range_query;
@@ -92,12 +94,49 @@ pub(super) fn run(context: &Context, command: PriceCommand) -> Result<(), CliErr
 }
 
 /// Use the given currency, else the account's reporting currency.
-fn quote_currency(session: &Session, currency: Option<String>) -> Result<String, CliError> {
+pub(super) fn quote_currency(
+    session: &Session,
+    currency: Option<String>,
+) -> Result<String, CliError> {
     if let Some(currency) = currency {
         return Ok(currency.trim().to_ascii_uppercase());
     }
     let settings: Settings = decode(session.get(&["settings"], &[])?)?;
     Ok(settings.currency.unwrap_or_else(|| "USD".to_owned()))
+}
+
+pub(super) fn price_window_start(now: Timestamp) -> Timestamp {
+    now - SignedDuration::from_hours(365 * 24)
+}
+
+pub(super) fn price_times(
+    session: &Session,
+    asset: &str,
+    currency: &str,
+    now: Timestamp,
+) -> Result<Vec<String>, CliError> {
+    #[derive(Deserialize)]
+    struct PriceTime {
+        price_time_utc: Timestamp,
+    }
+
+    let from = price_window_start(now);
+    let rows: Vec<PriceTime> = decode(session.get(
+        &["prices", "overrides"],
+        &[
+            ("asset", asset.to_owned()),
+            ("currency", currency.to_owned()),
+            ("from", from.to_string()),
+            ("to", now.to_string()),
+        ],
+    )?)?;
+    let mut times: Vec<_> = rows
+        .into_iter()
+        .map(|row| row.price_time_utc)
+        .filter(|time| (from..=now).contains(time))
+        .collect();
+    times.sort_unstable_by(|a, b| b.cmp(a));
+    Ok(times.into_iter().map(|time| time.to_string()).collect())
 }
 
 /// Accept `YYYY-MM-DD` or `YYYY-MM-DD HH:MM[:SS]` and produce the server's

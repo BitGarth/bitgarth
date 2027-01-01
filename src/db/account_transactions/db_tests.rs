@@ -24,6 +24,7 @@ use crate::db::{
     BitcoinHdDiscoveryPublication, MempoolHistoryProof,
 };
 use crate::ethereum::{EthAddress, RawEthAddress, TransferKind};
+use crate::exports::transaction_csv::{AddressDetail, Selection};
 use crate::models::{UserId, parse_datetime};
 use crate::transactions::{
     ApiConfirmedBalance, ChainTipHeight, ChainTransactionStatus, MempoolCursorTxid,
@@ -726,7 +727,7 @@ fn synthetic_failed_bitcoin_row_has_no_delta_and_uses_block_time() {
     assert_eq!(row, (crate::timestamps::rfc3339(mined), 0, Some(150_000)));
 }
 
-fn seed_btc_partial_backfill_fixture_with_balance(
+pub(crate) fn seed_btc_partial_backfill_fixture_with_balance(
     user_id: UserId,
     api_confirmed_balance: u128,
 ) -> (
@@ -820,6 +821,506 @@ fn parse_btc_address(value: &str) -> BtcAddress {
 
 fn parse_wallet_label(value: &str) -> Label {
     Label::parse_with_limit(value, WALLET_LABEL_MAX_LENGTH).expect("test label should parse")
+}
+
+const STATEMENT: Selection = Selection {
+    range: None,
+    timezone: crate::models::UserTimezone::UTC,
+    include_pending: false,
+};
+
+fn statement_sql(user: UserId, sql: &str) {
+    crate::db::with_user_db_mut(user, |conn| {
+        conn.execute_batch(sql)
+            .map_err(|e| crate::db::DbError::new(e.to_string()))
+    })
+    .unwrap();
+}
+
+#[test]
+fn statement_publication_lag_both_ways() {
+    let _runtime = acquire_test_runtime().unwrap();
+    let user = UserId::new();
+    initialize_user_db_for_test(user).unwrap();
+    let (account, _, _, now) = seed_btc_partial_backfill_fixture_with_balance(user, 50_000);
+    let empty = Selection {
+        range: Some(
+            crate::report_dates::LocalReportDateRange::new(
+                "2024-01-01".parse().unwrap(),
+                "2024-12-31".parse().unwrap(),
+            )
+            .unwrap(),
+        ),
+        ..STATEMENT
+    };
+    let read = |selection| {
+        crate::db::load_statement_snapshot(
+            user,
+            account,
+            selection,
+            TransactionCount::from_u32(10),
+            usize::MAX,
+        )
+    };
+    statement_sql(
+        user,
+        "UPDATE transaction_sync_state SET mempool_history_complete_tx_count=1,
+        mempool_history_complete_height=777;
+        UPDATE chain_transactions SET block_hash=lower(hex(zeroblob(32)))",
+    );
+    refresh_account_integration_sync_state(user, account, SyncIntegrationId::Mempool, now).unwrap();
+    let complete: crate::db::StatementSnapshot = read(STATEMENT).unwrap();
+    assert!(matches!(
+        complete.coverage,
+        BitcoinAccountHistoryCoverage::Complete { .. }
+    ));
+    assert!(complete.selected[0].block_hash.is_some());
+    assert_eq!(complete.selected[0].movement.network_fee, None);
+    assert_eq!(
+        complete.selected[0].position.balance.unwrap().value(),
+        50_000
+    );
+    assert_eq!(
+        complete.selected[0].details.address_detail,
+        AddressDetail::Partial
+    );
+    statement_sql(user, "UPDATE chain_transactions SET block_time=NULL");
+    let missing_time = read(STATEMENT).unwrap();
+    assert!(missing_time.selected[0].fallback_time);
+    assert!(missing_time.selected[0].block_hash.is_none());
+    assert!(missing_time.selected[0].position.balance.is_some());
+    assert!(!missing_time.syncing);
+    statement_sql(
+        user,
+        "UPDATE chain_transactions SET block_time='2026-01-10T12:00:00Z',block_height=101",
+    );
+    let reorg = read(STATEMENT).unwrap();
+    assert_eq!(reorg.rows[0].block_height, Some(100));
+    assert!(reorg.basis.lagging && reorg.selected[0].fallback_time);
+    assert!(reorg.selected[0].position.balance.is_none());
+    let header = read(empty).unwrap();
+    assert!(header.syncing && header.selected.is_empty());
+    super::ledger_rebuild::rebuild_account_transaction_ledger(user, account, now).unwrap();
+    let published = read(STATEMENT).unwrap();
+    assert_eq!(published.rows[0].block_height, Some(101));
+    assert!(!published.basis.lagging);
+    statement_sql(
+        user,
+        "UPDATE account_transaction_ledger SET closing_balance_hi=NULL, closing_balance_lo=NULL",
+    );
+    let cleared = read(empty).unwrap();
+    assert!(cleared.basis.unavailable && !cleared.syncing);
+    statement_sql(
+        user,
+        "UPDATE account_transaction_ledger SET balance_delta_lo=50001",
+    );
+    assert!(read(empty).is_err());
+    statement_sql(
+        user,
+        "UPDATE account_transaction_ledger SET balance_delta_lo=50000;
+        UPDATE chain_transactions SET status='pending',block_height=NULL",
+    );
+    assert!(read(STATEMENT).unwrap().basis.lagging);
+    statement_sql(
+        user,
+        "UPDATE chain_transactions SET status='confirmed',block_height=101;
+        UPDATE account_transaction_ledger SET status='pending',block_height=NULL",
+    );
+    let chain_only = read(STATEMENT).unwrap();
+    assert!(chain_only.basis.lagging && chain_only.selected.is_empty());
+    let pending = read(Selection {
+        include_pending: true,
+        ..STATEMENT
+    })
+    .unwrap();
+    assert_eq!(
+        pending.selected[0].position.timestamp.timestamp(),
+        pending.rows[0].first_seen_at
+    );
+    assert!(!pending.selected[0].fallback_time);
+    statement_sql(
+        user,
+        "UPDATE account_transaction_ledger SET status='confirmed',block_height=101;
+        DELETE FROM transaction_outputs",
+    );
+    let ledger_only = read(STATEMENT).unwrap();
+    assert!(ledger_only.basis.lagging && ledger_only.syncing);
+    assert_eq!(ledger_only.selected[0].movement.amount, 50_000);
+    assert_eq!(ledger_only.selected[0].movement.owned_output_total, None);
+}
+
+#[test]
+fn statement_pending_movement_checked_only_in_selected_period() {
+    let _runtime = acquire_test_runtime().unwrap();
+    let user = UserId::new();
+    initialize_user_db_for_test(user).unwrap();
+    let (account, _, _, _) = seed_btc_partial_backfill_fixture_with_balance(user, 50_000);
+    statement_sql(
+        user,
+        "UPDATE chain_transactions SET status='pending',block_height=NULL;
+        UPDATE account_transaction_ledger SET status='pending',block_height=NULL,
+            first_seen_at='2025-12-31T23:59:00Z', balance_delta_lo=50001",
+    );
+    let read = |day: &str, include_pending| {
+        let date = day.parse().unwrap();
+        let selection = Selection {
+            range: Some(crate::report_dates::LocalReportDateRange::new(date, date).unwrap()),
+            include_pending,
+            ..STATEMENT
+        };
+        crate::db::load_statement_snapshot(
+            user,
+            account,
+            selection,
+            TransactionCount::from_u32(10),
+            usize::MAX,
+        )
+    };
+    assert!(read("2026-01-10", true).unwrap().selected.is_empty());
+    assert!(read("2025-12-31", false).unwrap().selected.is_empty());
+    assert!(read("2025-12-31", true).is_err());
+}
+
+#[test]
+fn statement_capped_cursor() {
+    let _runtime = acquire_test_runtime().unwrap();
+    let user = UserId::new();
+    initialize_user_db_for_test(user).unwrap();
+    let (account, _, _, _) = seed_btc_partial_backfill_fixture_with_balance(user, 50_000);
+    let read = |cap| {
+        crate::db::load_statement_snapshot(
+            user,
+            account,
+            STATEMENT,
+            TransactionCount::from_u32(cap),
+            usize::MAX,
+        )
+        .unwrap()
+    };
+    assert_eq!(read(2).coverage, BitcoinAccountHistoryCoverage::Unscanned);
+    let retained = read(0);
+    assert_eq!(retained.coverage, BitcoinAccountHistoryCoverage::Limited);
+    assert!(!retained.syncing);
+    assert_eq!(retained.selected[0].movement.amount, 50_000);
+    assert!(retained.selected[0].position.balance.is_none());
+    statement_sql(
+        user,
+        "UPDATE transaction_sync_state SET mempool_backfill_cursor_txid=lower(hex(zeroblob(32)))",
+    );
+    let limited = read(1);
+    assert_eq!(limited.coverage, BitcoinAccountHistoryCoverage::Limited);
+    assert!(limited.basis.incomplete && !limited.syncing);
+    assert!(limited.selected[0].position.balance.is_none());
+    assert_eq!(read(2).coverage, BitcoinAccountHistoryCoverage::Syncing);
+    mark_account_integration_sync_started(
+        user,
+        account,
+        SyncIntegrationId::Mempool,
+        dt("2026-01-21T00:00:00Z"),
+    )
+    .unwrap();
+    let active = read(1);
+    assert_eq!(active.coverage, BitcoinAccountHistoryCoverage::Limited);
+    assert!(active.syncing);
+    statement_sql(user, "UPDATE account_integration_sync_state SET last_completed_at=last_started_at,last_result='success';
+        UPDATE transaction_sync_state SET mempool_backfill_cursor_txid=NULL,
+        mempool_history_complete_tx_count=1,mempool_history_complete_height=777");
+    assert!(!read(1).syncing);
+    statement_sql(
+        user,
+        "UPDATE transaction_sync_state SET last_tip_height=778",
+    );
+    let behind = read(1);
+    assert!(behind.syncing && !behind.basis.incomplete);
+    assert_eq!(behind.coverage, BitcoinAccountHistoryCoverage::Limited);
+    assert!(behind.selected[0].position.balance.is_some());
+    statement_sql(
+        user,
+        "UPDATE transaction_sync_state SET last_tip_height=777,last_started_at='2026-01-21T00:00:00Z'",
+    );
+    let routine = read(2);
+    assert!(routine.syncing && routine.selected[0].position.balance.is_some());
+}
+
+#[test]
+fn statement_repeated_hd_heads_agree_or_fall_back() {
+    let _runtime = acquire_test_runtime().unwrap();
+    let user = UserId::new();
+    initialize_user_db_for_test(user).unwrap();
+    let (account, _, _, now) = seed_btc_partial_backfill_fixture_with_balance(user, 50_000);
+    let second = "1BoatSLRHtKNngkdXEeobR76b53LETtpyT";
+    add_bitcoin_address(
+        user,
+        &parse_btc_address(second),
+        Network::Mainnet,
+        None,
+        Some(&parse_wallet_label("Second")),
+        now,
+    )
+    .unwrap();
+    let payload = serde_json::json!({
+        "txid": "a".repeat(64), "vin":[{"is_coinbase": true}],
+        "vout":[
+            {"scriptpubkey_address":"bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4","value":50000},
+            {"scriptpubkey_address":second,"value":20000},
+            {"scriptpubkey":"6a","value":0}
+        ]
+    });
+    statement_sql(
+        user,
+        &format!(
+            "UPDATE digital_asset_accounts SET account_kind='hd_pubkey' WHERE id='{account}';
+        UPDATE digital_asset_addresses SET account_id='{account}';
+        INSERT INTO transaction_outputs
+        SELECT 'o', ct.id,1,da.id,da.address,'00',0,20000,ct.created_at,ct.updated_at
+        FROM chain_transactions ct JOIN digital_asset_addresses da ON da.address='{second}';
+        INSERT INTO raw_mempool_transaction_versions
+        SELECT id,id,network,'{hash}','{hash}',CAST('{payload}' AS BLOB),created_at,NULL,created_at
+        FROM source_connections",
+            hash = "a".repeat(64)
+        ),
+    );
+    let read = |limit| {
+        crate::db::load_statement_snapshot(
+            user,
+            account,
+            STATEMENT,
+            TransactionCount::from_u32(10),
+            limit,
+        )
+    };
+    let agreed = read(4096).unwrap();
+    assert!(agreed.basis.lagging);
+    assert_eq!(
+        agreed.selected[0].details.address_detail,
+        AddressDetail::Complete
+    );
+    assert_eq!(agreed.selected[0].details.outputs.len(), 3);
+    assert_eq!(agreed.selected[0].details.outputs[1].owned, Some(false));
+    let mut large = payload.clone();
+    large["vout"]
+        .as_array_mut()
+        .unwrap()
+        .extend(std::iter::repeat_n(
+            serde_json::json!({"scriptpubkey":"6a","value":0}),
+            100,
+        ));
+    statement_sql(
+        user,
+        &format!(
+            "UPDATE raw_mempool_transaction_versions SET payload_bytes=CAST('{large}' AS BLOB)"
+        ),
+    );
+    assert!(matches!(
+        read(4096),
+        Err(crate::db::StatementLoadError::TooLarge)
+    ));
+    assert_eq!(read(65536).unwrap().selected[0].details.outputs.len(), 103);
+    let mut conflicting = payload;
+    conflicting["vout"][2]["value"] = serde_json::json!(1);
+    for changed in [conflicting.to_string(), "malformed".to_owned()] {
+        statement_sql(user, &format!("UPDATE raw_mempool_transaction_versions SET payload_bytes=CAST('{changed}' AS BLOB)
+            WHERE source_connection_id=(SELECT id FROM source_connections WHERE normalized_source_key='{second}')"));
+        let snapshot = read(4096).unwrap();
+        let details = &snapshot.selected[0].details;
+        assert_eq!(details.address_detail, AddressDetail::Partial);
+        assert_eq!(details.outputs.len(), 2);
+    }
+}
+
+#[test]
+fn statement_combines_payout_positions_across_the_batch() {
+    let _runtime = acquire_test_runtime().unwrap();
+    let user = UserId::new();
+    initialize_user_db_for_test(user).unwrap();
+    let (account, _, _, now) = seed_btc_partial_backfill_fixture_with_balance(user, 100_000);
+    let mut outputs = vec![serde_json::json!({
+        "scriptpubkey_address":"bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4","value":50000
+    })];
+    outputs.extend(std::iter::repeat_n(
+        serde_json::json!({"scriptpubkey":"6a","value":0}),
+        40,
+    ));
+    statement_sql(user, &format!(
+        "INSERT INTO chain_transactions (id, asset_id, network, tx_hash, status, block_height,
+            block_time, created_at, updated_at)
+         SELECT 'payout', asset_id, network, '{}', status, 101, block_time, created_at, updated_at
+         FROM chain_transactions;
+         INSERT INTO transaction_outputs
+         SELECT 'output', 'payout', 0, id, address, '00', 0, 50000, created_at, updated_at
+         FROM digital_asset_addresses;
+         INSERT INTO raw_mempool_transaction_versions
+         SELECT ct.id, sc.id, ct.network, ct.tx_hash, ct.tx_hash,
+            CAST(json_object('txid',ct.tx_hash,'vin',json('[{{\"is_coinbase\":true}}]'),'vout',json('{}')) AS BLOB),
+            ct.created_at, NULL, ct.created_at FROM chain_transactions ct CROSS JOIN source_connections sc",
+        "b".repeat(64), serde_json::Value::Array(outputs)
+    ));
+    super::ledger_rebuild::rebuild_account_transaction_ledger(user, account, now).unwrap();
+    let read = |limit| {
+        crate::db::load_statement_snapshot(
+            user,
+            account,
+            STATEMENT,
+            TransactionCount::from_u32(10),
+            limit,
+        )
+    };
+    let snapshot = read(16384).unwrap();
+    assert_eq!(snapshot.selected.len(), 2);
+    assert!(
+        snapshot
+            .selected
+            .iter()
+            .all(|e| e.details.outputs.len() == 41)
+    );
+    assert!(matches!(
+        read(4096),
+        Err(crate::db::StatementLoadError::TooLarge)
+    ));
+}
+
+#[test]
+fn statement_selected_heads_only() {
+    let _runtime = acquire_test_runtime().unwrap();
+    let user = UserId::new();
+    let other = UserId::new();
+    initialize_user_db_for_test(user).unwrap();
+    initialize_user_db_for_test(other).unwrap();
+    let (account, _, _, now) = seed_btc_partial_backfill_fixture_with_balance(user, 50_000);
+    let (foreign, _, _, _) = seed_btc_partial_backfill_fixture_with_balance(other, 50_000);
+    let read = |owner, id| {
+        crate::db::load_statement_snapshot(
+            owner,
+            id,
+            STATEMENT,
+            TransactionCount::from_u32(10),
+            usize::MAX,
+        )
+    };
+    assert!(read(other, account).is_err());
+    let sender = "1BoatSLRHtKNngkdXEeobR76b53LETtpyT";
+    let receiver = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+    let from = add_bitcoin_address(
+        user,
+        &parse_btc_address(sender),
+        Network::Mainnet,
+        None,
+        Some(&parse_wallet_label("Sender")),
+        now,
+    )
+    .unwrap();
+    let txid = "a".repeat(64);
+    let prev = "b".repeat(64);
+    statement_sql(
+        user,
+        &format!(
+            "UPDATE chain_transactions SET fee_amount_hi=0,fee_amount_lo=500;
+        INSERT INTO transaction_inputs
+        SELECT 'i', ct.id,0,'{prev}',1,da.id,0,50500,ct.created_at,ct.updated_at
+        FROM chain_transactions ct JOIN digital_asset_addresses da ON da.address='{sender}'"
+        ),
+    );
+    super::ledger_rebuild::rebuild_account_transaction_ledger(user, from.account_id, now).unwrap();
+    let add_head = |address: &str, id: &str, previous: &str, bytes: &str| {
+        statement_sql(user, &format!("INSERT INTO raw_mempool_transaction_versions
+            SELECT '{id}', id,network,'{txid}','{prev}',CAST('{bytes}' AS BLOB),created_at,
+                {previous},created_at FROM source_connections WHERE normalized_source_key='{address}'"));
+    };
+    add_head(receiver, "bad", "NULL", "invalid");
+    add_head(sender, "other", "NULL", "{}");
+    let payload = serde_json::json!({
+        "txid": txid, "vin":[{"txid":prev,"vout":1,"prevout":{"scriptpubkey_address":sender,"value":50500}}],
+        "vout":[{"scriptpubkey_address":receiver,"value":50000}]
+    }).to_string();
+    add_head(receiver, "current", "'bad'", &payload);
+    let received = read(user, account).unwrap();
+    assert_eq!(received.network, Network::Mainnet);
+    assert_eq!(
+        received.wallet_label.as_deref(),
+        Some("BTC Partial Backfill")
+    );
+    assert_ne!(received.account_label.as_deref(), Some(sender));
+    let receipt = &received.selected[0];
+    assert_eq!(receipt.details.address_detail, AddressDetail::Complete);
+    assert_eq!(receipt.details.inputs[0].owned, Some(false));
+    assert_eq!(receipt.details.outputs[0].owned, Some(true));
+    assert_eq!(
+        read(other, foreign).unwrap().selected[0]
+            .details
+            .address_detail,
+        AddressDetail::Partial
+    );
+    assert_eq!(
+        read(user, from.account_id).unwrap().selected[0]
+            .details
+            .address_detail,
+        AddressDetail::Partial
+    );
+    add_head(sender, "sender-head", "'other'", &payload);
+    let sent = read(user, from.account_id).unwrap();
+    let spend = &sent.selected[0];
+    assert_eq!(spend.details.inputs[0].owned, Some(true));
+    assert_eq!(spend.details.outputs[0].owned, Some(false));
+    assert_eq!(spend.movement.amount + receipt.movement.amount, -500);
+    assert_eq!(spend.movement.fee.unwrap().value(), 500);
+    statement_sql(
+        user,
+        "UPDATE transaction_inputs SET value_amount_hi=NULL,value_amount_lo=NULL",
+    );
+    let unknown = read(user, from.account_id).unwrap();
+    assert_eq!(unknown.selected[0].movement.owned_input_total, None);
+    assert_eq!(unknown.selected[0].movement.fee, None);
+    assert_eq!(
+        unknown.selected[0].details.address_detail,
+        AddressDetail::Partial
+    );
+    add_head(
+        receiver,
+        "wrong",
+        "'current'",
+        &payload.replace(&txid, &prev),
+    );
+    assert_eq!(
+        read(user, account).unwrap().selected[0]
+            .details
+            .address_detail,
+        AddressDetail::Partial
+    );
+    let mut mined = serde_json::json!({
+        "txid": txid, "vin":[{"is_coinbase": true}],
+        "vout":[{"scriptpubkey_address":receiver,"value":50000},{"scriptpubkey":"6a","value":0}]
+    });
+    add_head(receiver, "mined", "'wrong'", &mined.to_string());
+    let coinbase = read(user, account).unwrap();
+    let details = &coinbase.selected[0].details;
+    assert_eq!(details.address_detail, AddressDetail::Complete);
+    assert_eq!(details.inputs[0].prev_txid, None);
+    assert_eq!(details.outputs[1].address, None);
+    mined["vout"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("scriptpubkey");
+    add_head(receiver, "missing-output", "'mined'", &mined.to_string());
+    assert_eq!(
+        read(user, account).unwrap().selected[0]
+            .details
+            .address_detail,
+        AddressDetail::Partial
+    );
+    mined.as_object_mut().unwrap().remove("vin");
+    mined["vout"].as_array_mut().unwrap().pop();
+    add_head(
+        receiver,
+        "missing-inputs",
+        "'missing-output'",
+        &mined.to_string(),
+    );
+    let missing = read(user, account).unwrap();
+    assert_eq!(
+        missing.selected[0].details.address_detail,
+        AddressDetail::Partial
+    );
+    assert!(missing.selected[0].details.inputs.is_empty());
 }
 
 #[test]
@@ -1847,6 +2348,17 @@ fn bitcoin_active_strict_repair_remains_syncing_over_cap_until_repair_ends() {
         active_repair.bitcoin_history_coverage,
         Some(BitcoinAccountHistoryCoverage::Syncing)
     );
+    let statement = crate::db::load_statement_snapshot(
+        user_id,
+        account_id,
+        STATEMENT,
+        TransactionCount::from_u32(1),
+        usize::MAX,
+    )
+    .unwrap();
+    assert_eq!(statement.coverage, BitcoinAccountHistoryCoverage::Syncing);
+    assert!(statement.syncing && statement.basis.incomplete);
+    assert!(statement.selected[0].position.balance.is_none());
 
     crate::db::with_user_db_mut(user_id, |conn| {
         conn.execute(

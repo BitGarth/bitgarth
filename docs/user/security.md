@@ -2,7 +2,7 @@
 
 BitGarth is built for people who do not want their financial life pooled into someone else's database.
 
-Your wallet data, transaction history, labels, settings, and saved API keys live in your encrypted user database. Transaction exports and backups are encrypted by default, although you can export them unencrypted when you need to.
+Your wallet data, transaction history, labels, settings, and saved API keys live in your encrypted user database. Export archives and backups are encrypted by default. Direct Bitcoin transaction CSV downloads are always unencrypted.
 
 BitGarth does not need your name, email address, seed phrase, private keys, or exchange login passwords to use the app. It only needs public wallet information, such as Bitcoin addresses, xpubs, and Ethereum addresses. That is enough to sync transaction history without ever being able to move funds.
 
@@ -62,6 +62,9 @@ approve it:
   start a sync.
 - **Wallet names and balances** is the permission granted by older, balance-only CLI versions.
 
+Both read-only and full-access clients can download your Bitcoin transaction
+history as a plaintext CSV, including counterparty addresses.
+
 You can lower a full-access key to read only under **Settings → Paired
 Clients** without pairing again. BitGarth stores this limit in the app
 database. If you restore an older app database, check the key's access again.
@@ -72,12 +75,19 @@ Choose a different Etherscan provider in the web app under Settings. The CLI can
 
 For a wallet-data transfer, the CLI sends the archive password to your paired
 BitGarth instance, which encrypts or decrypts the ZIP. The CLI accepts the
-password at a hidden prompt or from standard input.
+password at a hidden prompt or from standard input. Supply the encrypted ZIP
+to `bitgarth import wallet-data` with `-i/--input <FILE>`.
 
 No Client Key can read stored API keys back, change your password, manage
 payments, or create a browser session. `bitgarth auth logout` revokes the
 key on the server it was paired with; you can also revoke it under
 **Settings → Paired clients**.
+
+With several saved CLI profiles, run `bitgarth auth logout --profile <NAME>`
+to select the Client Key to revoke. The command-line flag is required even
+when you have a default profile or set `BITGARTH_PROFILE`. The same selection
+rule applies to `--local-only`, which removes the local profile and leaves its
+key active on the paired server.
 
 The CLI requires HTTPS by default and validates server certificates. It does
 not follow redirects. Plain HTTP works only when you pass
@@ -128,22 +138,36 @@ If your device or host is compromised, assume your financial data can be comprom
 
 ## Exports Are Yours
 
+Your instance sends a [Bitcoin transaction CSV](bitcoin-transaction-csv.md)
+only to the browser or paired CLI that requests it. The file links labels and
+amounts to public transaction IDs and counterparty addresses. Even the suggested
+filename can reveal an account label. Saved API responses are also plaintext
+and may contain private data. The CLI stages output files with private
+permissions before moving them into place. Save them in a private folder.
+If the CLI is forcibly terminated, check that folder for leftover temporary
+files containing unencrypted data.
+
+The CLI reports file paths on stderr even when redirected. With `--json`,
+successful file saves also return the path in the stdout summary. A path
+can reveal an account label or an OS username. Redact private paths before
+sharing logs or summaries.
+
 BitGarth exports to plain-text accounting formats such as hledger and ledger-cli. That is intentional.
 
 Plain text is easy to inspect, back up, diff, archive, and move between tools. It is also a natural fit for AI analysis.
 
 That openness means exported files are your responsibility. Treat them like financial records. Store them somewhere you control, encrypt backups where appropriate, and avoid syncing them into services you do not trust.
 
-Failed transactions do not transfer their attempted value. Exports include
+Failed transactions do not transfer their attempted value. Journal exports include
 only a known fee paid by your account; failures with no balance effect are
 omitted.
 
-If an account's Bitcoin history is still syncing, unscanned, or stopped by its
-configured transaction limit, hledger exports keep the transaction postings
-and any persisted transaction/provider balance assertions for the available
-history window. They leave out only the separate year-opening and year-closing
-journals that require complete history. Once history is complete, those yearly
-boundary journals are included normally.
+When Bitcoin history is incomplete, hledger journals keep the available
+postings and separate balance assertions from your provider. They omit balance
+assertions on Bitcoin transactions and the yearly opening and closing journals.
+With complete history, BitGarth starts at zero and checks each balance in
+block order. If a later block falls in an earlier UTC year, the same omissions
+apply even after those checks pass.
 
 ## Network Requests
 

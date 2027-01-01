@@ -45,7 +45,7 @@ pub(crate) fn derive_account_balance_reliability(
     BalanceReliability::from_reasons(reasons)
 }
 
-fn resolve_bitcoin_history_coverage_for_cap(
+pub(super) fn resolve_bitcoin_history_coverage_for_cap(
     coverage: crate::db::transaction_sync::BitcoinAccountHistoryCoverage,
     canonical_transaction_count: TransactionCount,
     history_cap: TransactionCount,
@@ -62,7 +62,7 @@ fn resolve_bitcoin_history_coverage_for_cap(
     coverage
 }
 
-fn load_bitcoin_history_observed_tip(
+pub(super) fn load_bitcoin_history_observed_tip(
     conn: &rusqlite::Connection,
     account_id: DigitalAssetAccountId,
 ) -> Result<Option<ChainTipHeight>, DbError> {

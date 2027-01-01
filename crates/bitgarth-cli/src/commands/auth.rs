@@ -1,3 +1,5 @@
+use std::io::Write as _;
+
 use jiff::Timestamp;
 use serde_json::json;
 use url::Url;
@@ -166,18 +168,18 @@ fn login(
     let started = client.start_pairing(&target.profile_name, verifier.as_str(), permission)?;
     let (expires_at, approval_url) = started.validate(client.origin())?;
 
-    eprintln!();
-    eprintln!(
-        "  {} {}",
-        ui::epaint(Style::Dim, "One-time code:"),
-        ui::epaint(Style::Bold, &started.code)
-    );
-    eprintln!(
-        "  {} {}",
-        ui::epaint(Style::Dim, "Approve at:   "),
-        ui::epaint(Style::Cyan, approval_url.as_str())
-    );
-    eprintln!();
+    {
+        let mut stderr = std::io::stderr().lock();
+        writeln!(
+            stderr,
+            "\n  {} {}\n  {} {}\n",
+            ui::epaint(Style::Dim, "One-time code:"),
+            ui::epaint(Style::Bold, &started.code),
+            ui::epaint(Style::Dim, "Approve at:   "),
+            ui::epaint(Style::Cyan, approval_url.as_str())
+        )?;
+        stderr.flush()?;
+    }
     ui::info(&format!(
         "Open the link while signed in to BitGarth, check that the code matches, and approve {} access.",
         if read_only { "read-only" } else { "full" }
@@ -245,7 +247,7 @@ fn login(
     let session = Session::connect(
         ProfileStore::load()?
             .into_selected(Some(&target.profile_name))
-            .map_err(|error| CliError::Failed(error.to_string()))?,
+            .map_err(|(reason, _)| CliError::Failed(reason.to_string()))?,
     )?;
     let username = session
         .get(&["me"], &[])
@@ -281,7 +283,7 @@ fn login(
 // ============ logout ============
 
 fn logout(context: &Context, local_only: bool) -> Result<(), CliError> {
-    let session = context.session()?;
+    let session = context.logout_session()?;
     let name = session.profile.name().to_owned();
     let origin = session.origin().to_owned();
     let mut revoked = false;
@@ -301,6 +303,11 @@ fn logout(context: &Context, local_only: bool) -> Result<(), CliError> {
         }
     }
     ProfileStore::remove_saved(&name)?;
+    if local_only {
+        ui::hint(
+            "The server still accepts this Client Key until you revoke it in the web app under Settings > Paired Clients.",
+        );
+    }
     if context.json() {
         return context
             .print_json(&json!({ "profile": name, "origin": origin, "revoked": revoked }));
@@ -309,11 +316,6 @@ fn logout(context: &Context, local_only: bool) -> Result<(), CliError> {
         ui::success(&format!("Revoked this computer's access to {origin}"));
     }
     ui::success(&format!("Removed profile {name}"));
-    if local_only {
-        ui::hint(
-            "The server still accepts this Client Key until you revoke it in the web app under Settings > Paired Clients.",
-        );
-    }
     Ok(())
 }
 

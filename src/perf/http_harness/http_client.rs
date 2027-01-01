@@ -23,7 +23,18 @@ pub(super) struct WalletReadCounts {
 }
 
 pub(super) fn build_perf_client(user_id: UserId) -> Result<TracedBlockingClient, PerfError> {
-    TracedBlockingClient::builder(IntegrationLabel::new("perf-harness"), user_id)
+    build_perf_client_with_timeout(user_id, None)
+}
+
+pub(super) fn build_perf_client_with_timeout(
+    user_id: UserId,
+    timeout: Option<std::time::Duration>,
+) -> Result<TracedBlockingClient, PerfError> {
+    let mut client = TracedBlockingClient::builder(IntegrationLabel::new("perf-harness"), user_id);
+    if let Some(timeout) = timeout {
+        client = client.configure(|builder| builder.timeout(timeout));
+    }
+    client
         .build()
         .map_err(|err| PerfError::HttpClient(err.to_string()))
 }

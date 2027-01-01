@@ -2,6 +2,8 @@ use dioxus::fullstack::{AsStatusCode, StatusCode};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod transactions;
+
 #[cfg(feature = "server")]
 use crate::wallets::{
     AccessorKind, AccountKind, AddressScheme, AddressSourceType, IdentitySource, KeyRole,
@@ -475,6 +477,43 @@ impl From<ServerFnError> for ExportError {
 #[cfg(feature = "server")]
 fn session_token_from_cookie(cookies: &CookieJar) -> Result<SessionToken, ExportError> {
     require_session_token("exports", cookies, ExportError::Unauthorized)
+}
+
+#[cfg(all(
+    feature = "server",
+    any(test, not(feature = "desktop")),
+    not(bitgarth_db_unit_only)
+))]
+pub(crate) fn transaction_download_route()
+-> axum::routing::MethodRouter<dioxus::server::FullstackState> {
+    use super::{ApiErrorEnvelope, TransactionExportRequest, pairing::api_error};
+    use transactions::server::serve_download;
+
+    async fn download_transactions(
+        cookies: CookieJar,
+        body: axum::body::Bytes,
+    ) -> axum::response::Response {
+        let Ok(request) = serde_json::from_slice::<TransactionExportRequest>(&body) else {
+            return api_error(ApiErrorEnvelope::bad_request("Invalid JSON body"));
+        };
+        let session = require_session_token("exports", &cookies, ApiErrorEnvelope::unauthorized)
+            .and_then(|token| {
+                require_initialized_session(
+                    "exports",
+                    &token,
+                    ApiErrorEnvelope::unauthorized,
+                    |_| ApiErrorEnvelope::internal(),
+                )
+            });
+        let session = match session {
+            Ok(session) => session,
+            Err(error) => return api_error(error),
+        };
+        serve_download(session.session.user_id, request, session).await
+    }
+
+    axum::routing::post(download_transactions)
+        .layer(axum::middleware::from_fn(super::public_api::no_store))
 }
 
 #[cfg(feature = "server")]

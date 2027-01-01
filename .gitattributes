@@ -2,3 +2,6 @@
 *.sh text eol=lf
 /scripts/** text eol=lf
 /.githooks/* text eol=lf
+
+# Preserve the exact CSV v1 record terminators across checkouts.
+/docs/user/examples/savings-bitcoin-2025.csv -text

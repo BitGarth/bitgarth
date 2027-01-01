@@ -27,13 +27,14 @@ impl Write for SharedLogWriter {
     }
 }
 
-fn captured_logs() -> (
+pub(super) fn captured_logs() -> (
     Arc<Mutex<Vec<u8>>>,
     impl tracing::Subscriber + Send + Sync + 'static,
 ) {
     let logs = Arc::new(Mutex::new(Vec::new()));
     let writer = SharedLogWriter(Arc::clone(&logs));
     let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
         .without_time()
         .with_ansi(false)
         .with_writer(move || writer.clone())
@@ -41,7 +42,7 @@ fn captured_logs() -> (
     (logs, subscriber)
 }
 
-fn assert_no_store(response: &axum_test::TestResponse) {
+pub(super) fn assert_no_store(response: &axum_test::TestResponse) {
     assert_eq!(
         response
             .headers()

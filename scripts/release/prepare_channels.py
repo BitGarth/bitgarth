@@ -132,6 +132,13 @@ def render_umbrel(text, sections, release_version):
     return replace_once(r'^version: "[^"]+"$', f'version: "{release_version}"', result, "Umbrel version")
 
 
+def render_compose(compose, tag, digest):
+    if not re.search(r"^\s+BITGARTH_CHANNEL: umbrel$", compose, re.MULTILINE):
+        raise ReleaseError("Umbrel channel metadata is absent")
+    return replace_once(r"^    image: bitgarth/bitgarth:[^\n]+$",
+                        f"    image: bitgarth/bitgarth:{tag[1:]}@{digest}", compose, "Umbrel image")
+
+
 def prepare(tag, landing, umbrel):
     sha, release = binary_release(tag)
     require_latest(tag)
@@ -142,10 +149,7 @@ def prepare(tag, landing, umbrel):
     page, app, compose = map(read_editable, (landing_path, app_path, compose_path))
     new_page = render_landing(page, sections, tag[1:], release["published_at"][:10])
     new_app = render_umbrel(app, sections, tag[1:])
-    if not re.search(r"^\s+BITGARTH_CHANNEL: umbrel$", compose, re.MULTILINE):
-        raise ReleaseError("Umbrel channel metadata is absent")
-    new_compose = replace_once(r"^    image: bitgarth/bitgarth:[^\n]+$",
-                               f"    image: bitgarth/bitgarth:{tag[1:]}@{digest}", compose, "Umbrel image")
+    new_compose = render_compose(compose, tag, digest)
     for content in (new_app, new_compose):
         command("ruby", "-e", "require 'yaml'; YAML.safe_load(STDIN.read, aliases: true)", input=content)
     write_edits([(landing_path, page, new_page), (app_path, app, new_app),

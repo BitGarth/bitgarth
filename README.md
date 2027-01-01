@@ -348,40 +348,85 @@ bitgarth settings set price-fetching on
 bitgarth secret set etherscan-api-key              # prompts without echo, or reads stdin
 bitgarth sync run --wait
 bitgarth report holdings --from 2026-01-01
-bitgarth export wallet-data backup.zip
-bitgarth import wallet-data backup.zip
+bitgarth account list
+bitgarth export transactions Savings --year 2025
+bitgarth export wallet-data -o backup.zip
+bitgarth import wallet-data -i backup.zip
+bitgarth api wallets -o ./wallets.json
 ```
 
 An existing balance-only profile can still run `bitgarth balance` against a
 server with the original pairing API. Upgrade the server before creating a
 new read-only or full-access profile or using the new portfolio commands.
 
+With read-only or full access, you can download a [Bitcoin transaction
+CSV](docs/user/bitcoin-transaction-csv.md) for one account. The example saves
+`savings-bitcoin-2025.csv` in the current directory and refuses to replace an
+existing file unless you pass `--overwrite`. The format defaults to CSV. You
+can also specify it with `-f csv`. The same statement is available under
+**Export CSV** on the account's transactions page. Both use your saved
+BitGarth time zone and include confirmed transactions by default.
+**The CSV is unencrypted.** Even the suggested filename can reveal your
+account label.
+
 Wallet-data transfers require a full-access profile and a BitGarth server with
 the wallet-data CLI endpoints. Export writes a new password-encrypted ZIP.
 Import merges wallets, accounts, addresses and manual balance entries from
 an encrypted CLI or web export. Settings, saved API keys and subscription
 transfers stay outside the CLI transfer. Enter the archive password at the
-hidden prompt or supply one line on standard input. The archive and its
-uncompressed wallet-data file must each fit within 10 MiB.
+hidden prompt or supply one line on standard input. Import requires
+`-i/--input <FILE>` for the ZIP so stdin is available for the password. The
+archive and its uncompressed wallet-data file must each fit within 10 MiB.
 
-`bitgarth --help` lists every command, and every command has examples in its
-own `--help`. Add `--json` to any command for complete machine-readable output;
-`bitgarth api <PATH>` sends raw requests to the `/api/v1` endpoints.
+Both exports accept `-o/--output <PATH>`. With no path, they save to the
+current directory. An existing directory gets a suggested filename. Wallet
+archives use `bitgarth-walletdata-YYYY-MM-DD.zip` with the local date. An
+explicit filename requires an existing parent directory.
+
+`bitgarth api <PATH>` sends raw requests to the `/api/v1` endpoints. Use
+`-i/--input <FILE>` for a JSON request body or `-i -` to read it from stdin.
+The response goes to stdout by default. Add `-o/--output <PATH>` to save
+the same bytes you would get by redirecting stdout. An existing directory
+gets `response.json` or, with `--query`, `response.txt`. API responses are
+plaintext. Choose a new destination for an API response or wallet archive
+when a file already exists.
+
+The CLI saves files with private permissions and reports the destination on
+stderr, including when redirected. Treat paths in logs as private. For a
+file save, `--json` prints a summary with a `file` field on stdout. For
+`api --output`, the summary contains only `file`.
+
+`bitgarth --help` lists the commands. Add `--help` to a command for its usage
+and options. A missing required choice prints usage and a discovery command
+on stderr. Personal suggestions appear only when stderr is a terminal.
+`bitgarth sync run` can sync without an account argument, and `bitgarth price
+history` defaults to the first held asset.
 
 A login is either full access (the default) or read-only (`--read-only`), and
 the web app shows which one is being requested before you approve it. Saved
 logins are profiles: list them with `bitgarth auth status`, pick the default
 with `bitgarth auth switch <NAME>`, and select one per command with `--profile`
-or `BITGARTH_PROFILE`. `bitgarth auth logout` revokes the Client Key on the
-server and forgets it locally.
+or `BITGARTH_PROFILE`. With several profiles, select the profile to log out
+of with the `--profile` flag, including when using `--local-only`.
+Normal logout revokes the Client Key on the paired server and forgets it
+locally.
 
 HTTPS is required by default. For a trusted plain-HTTP URL, either pass
 `--allow-insecure-http` or confirm the interactive warning.
 See [Security & Privacy](docs/user/security.md#paired-cli-access) for the full
 security model.
 
+## CLI upgrade notes
+
+> With several saved profiles, run `bitgarth auth logout --profile work` to
+> choose which login to remove. A default profile or `BITGARTH_PROFILE` alone
+> no longer selects it. If you used positional archive paths in v0.5.0 or
+> v0.5.1, update your scripts to `bitgarth export wallet-data -o backup.zip`
+> and `bitgarth import wallet-data -i backup.zip`.
+
 # Documentation
 
+- [Bitcoin transaction CSV](docs/user/bitcoin-transaction-csv.md)
 - [Security & Privacy](docs/user/security.md)
 - [Self-hosting environment variables](docs/user/environment-variables.md)
 - [Sync architecture](docs/user/sync-architecture.md)

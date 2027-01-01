@@ -1,14 +1,17 @@
 mod account;
 mod api;
 mod auth;
+mod files;
+pub(crate) mod guidance;
 mod prices;
 mod reports;
 mod settings;
 mod sync;
+mod transactions_export;
 mod wallet;
 mod wallet_data;
 
-use crate::args::Command;
+use crate::args::{Command, ExportCommand};
 use crate::context::{CliError, Context, Session, decode};
 use crate::model::{Account, Wallet, Wallets};
 use crate::ui;
@@ -25,11 +28,14 @@ pub(crate) fn run(context: &Context, command: Command) -> Result<(), CliError> {
         Command::Asset(command) => account::asset(context, command),
         Command::Settings(command) => settings::run(context, command),
         Command::Secret(command) => settings::secret(context, command),
-        Command::Export(crate::args::WalletDataCommand::WalletData { file }) => {
-            wallet_data::export(context, &file)
+        Command::Export(ExportCommand::WalletData { output }) => {
+            wallet_data::export(context, output.as_deref())
         }
-        Command::Import(crate::args::WalletDataCommand::WalletData { file }) => {
-            wallet_data::import(context, &file)
+        Command::Export(ExportCommand::Transactions(args)) => {
+            transactions_export::run(context, args)
+        }
+        Command::Import(crate::args::WalletDataCommand::WalletData { input }) => {
+            wallet_data::import(context, &input)
         }
         Command::Api(args) => api::run(context, args),
     }
@@ -45,8 +51,8 @@ pub(crate) fn load_wallets(session: &Session) -> Result<(serde_json::Value, Wall
 fn resolve<'a, T>(
     items: Vec<(&'a str, &'a str, T)>,
     query: &str,
-    noun: &str,
-    list_command: &str,
+    noun: &'static str,
+    list_command: &'static str,
 ) -> Result<T, CliError> {
     let query = query.trim();
     let lower = query.to_lowercase();
@@ -80,18 +86,26 @@ fn resolve<'a, T>(
     };
     match matches.as_slice() {
         [index] => Ok(items.swap_remove(*index).2),
-        [] => Err(CliError::Usage(format!(
-            "no {noun} matches \"{query}\"; see `{list_command}`"
-        ))),
+        [] => Err(CliError::Unmatched {
+            selector: query.to_owned(),
+            noun,
+            list_command,
+        }),
         many => {
-            let candidates: Vec<String> = many
+            let mut candidates: Vec<_> = many
                 .iter()
-                .map(|index| format!("{} ({})", items[*index].1, items[*index].0))
+                .map(|index| (items[*index].1, items[*index].0))
                 .collect();
-            Err(CliError::Usage(format!(
-                "\"{query}\" matches several {noun}s: {}; use the ID instead",
-                candidates.join(", ")
-            )))
+            candidates.sort_unstable();
+            Err(CliError::Ambiguous {
+                selector: query.to_owned(),
+                noun,
+                choices: candidates
+                    .into_iter()
+                    .map(|(label, id)| format!("{label} ({id})"))
+                    .collect(),
+                list_command,
+            })
         }
     }
 }
@@ -214,21 +228,29 @@ mod tests {
 
     #[test]
     fn ambiguous_or_missing_matches_explain_themselves() {
-        let ambiguous = resolve(items(), "HOT", "wallet", "x")
-            .err()
-            .map(|e| e.to_string());
-        assert!(
-            ambiguous.is_some_and(|message| message.contains("matches several wallets")
-                && message.contains("01JC2XBBBB"))
-        );
+        let ambiguous = resolve(items(), "HOT", "wallet", "bitgarth wallet list").err();
+        assert!(ambiguous.is_some_and(|error| {
+            let message = error.to_string();
+            error.exit_code() == 2
+                && message.contains("matches several wallets")
+                && !message.contains("01JC2XBBBB")
+                && error.choices() == ["Hot (01JC2XBBBB)", "hot (01JD9ZCCCC)"]
+                && error
+                    .hint()
+                    .is_some_and(|hint| hint.contains("bitgarth wallet list"))
+        }));
         let prefix = resolve(items(), "01JC2X", "wallet", "x")
             .err()
             .map(|e| e.to_string());
         assert!(prefix.is_some_and(|message| message.contains("several")));
-        let missing = resolve(items(), "nope", "wallet", "bitgarth wallet list")
-            .err()
-            .map(|e| e.to_string());
-        assert!(missing.is_some_and(|message| message.contains("bitgarth wallet list")));
+        let missing = resolve(items(), "nope", "wallet", "bitgarth wallet list").err();
+        assert!(missing.is_some_and(|error| {
+            error.to_string().contains("no wallet matches \"nope\"")
+                && error.choices().is_empty()
+                && error
+                    .hint()
+                    .is_some_and(|hint| hint.contains("bitgarth wallet list"))
+        }));
         assert!(resolve(items(), "01J", "wallet", "x").is_err());
     }
 

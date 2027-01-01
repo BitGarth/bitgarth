@@ -447,6 +447,8 @@ Examples:
 
 Notes:
   - The helper opens the user DB read-only.
+  - sqlcipher reads commands without a prompt or history. Use .quit to exit.
+  - key prints the raw database key. Keep its output private.
   - If you run BitGarth with a custom project dir, either export BITGARTH_PROJECT_DIR or pass --project-dir.
   - The interactive shell supports .tables, .schema [pattern], .help, .quit, and one-line SQL statements."
     );
@@ -514,37 +516,62 @@ struct ResolvedDbAccess {
     encrypted_open: Option<(Dek, SqlcipherCompatibility)>,
 }
 
+fn sqlcipher_command(
+    request: &SqlcipherRequest,
+    access: &ResolvedDbAccess,
+    input: &mut impl Write,
+) -> io::Result<Command> {
+    let mut command = Command::new(request.sqlcipher_bin.as_path());
+    // Skip startup scripts and interactive history so the key cannot be echoed or saved.
+    command
+        .env_remove(DEFAULT_PASSWORD_ENV)
+        .env_remove(request.password_env.as_str())
+        .args([
+            "-readonly",
+            "-batch",
+            "-init",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        ])
+        .arg(&access.db_path);
+
+    // Only the fixed-size initialization commands enter the pipe before spawn.
+    if let Some((dek, sqlcipher_compatibility)) = &access.encrypted_open {
+        let key = zeroize::Zeroizing::new(dek.as_hex());
+        writeln!(input, "PRAGMA key = \"x'{}'\";", key.as_str())?;
+        writeln!(
+            input,
+            "PRAGMA cipher_compatibility = {};",
+            sqlcipher_compatibility.as_u32()
+        )?;
+    }
+    writeln!(input, "PRAGMA query_only = ON;")?;
+    Ok(command)
+}
+
 fn run_sqlcipher_command(request: SqlcipherRequest) -> Result<(), UserDbCliError> {
     let password = request.password_env.resolve_password_or_prompt()?;
     let access = resolve_db_access_from_path(request.db_path.as_path(), &password)?;
+    let (reader, mut input) = io::pipe()
+        .map_err(|err| UserDbCliError::Io(format!("failed to create sqlcipher pipe: {err}")))?;
+    let mut child = sqlcipher_command(&request, &access, &mut input)
+        .map_err(|err| UserDbCliError::Io(format!("failed to prepare sqlcipher input: {err}")))?
+        .stdin(reader)
+        .spawn()
+        .map_err(|err| {
+            UserDbCliError::Io(format!(
+                "failed to start sqlcipher at {} for {}: {err}",
+                request.sqlcipher_bin.as_path().display(),
+                access.db_path.display()
+            ))
+        })?;
 
-    let mut command = Command::new(request.sqlcipher_bin.as_path());
-    command.arg("-readonly");
-
-    if let Some((dek, sqlcipher_compatibility)) = &access.encrypted_open {
-        command
-            .arg("-cmd")
-            .arg(format!("PRAGMA key = \"x'{}'\";", dek.as_hex()))
-            .arg("-cmd")
-            .arg(format!(
-                "PRAGMA cipher_compatibility = {};",
-                sqlcipher_compatibility.as_u32()
-            ));
-    }
-
-    command
-        .arg("-cmd")
-        .arg("PRAGMA query_only = ON;")
-        .arg(access.db_path.as_os_str());
-
-    let status = command.status().map_err(|err| {
-        UserDbCliError::Io(format!(
-            "failed to start sqlcipher at {} for {}: {err}",
-            request.sqlcipher_bin.as_path().display(),
-            access.db_path.display()
-        ))
-    })?;
-
+    // This CLI exits with the child. Waiting on terminal input here would hang after .quit.
+    std::thread::spawn(move || {
+        let _ = io::copy(&mut io::stdin().lock(), &mut input);
+    });
+    let status = child
+        .wait()
+        .map_err(|err| UserDbCliError::Io(format!("failed to wait for sqlcipher: {err}")))?;
     if !status.success() {
         return Err(UserDbCliError::Db(format!(
             "sqlcipher exited with status {} while opening {} using envelope {}",
@@ -1115,6 +1142,46 @@ mod tests {
             DbFilePath::new("/tmp/example.db".to_string()).unwrap()
         );
         assert_eq!(request.sqlcipher_bin, SqlcipherBinary::default());
+    }
+
+    #[cfg(not(bitgarth_db_unit_only))]
+    #[test]
+    fn sqlcipher_launch_keeps_credentials_out_of_process_metadata() {
+        let request = parse_sqlcipher_command(&[
+            "--db-path".into(),
+            "test.db".into(),
+            "--password-env".into(),
+            "CUSTOM_DB_PASSWORD".into(),
+        ])
+        .unwrap();
+        let access = ResolvedDbAccess {
+            db_path: request.db_path.as_path().to_owned(),
+            envelope_path: PathBuf::from("test.json"),
+            encrypted_open: Some((Dek::from_bytes([7; 32]), serde_json::from_str("4").unwrap())),
+        };
+        let mut input = Vec::new();
+        let command = sqlcipher_command(&request, &access, &mut input).unwrap();
+        let key = "07".repeat(32);
+        assert!(
+            !command
+                .get_args()
+                .any(|arg| arg.to_string_lossy().contains(&key))
+        );
+        assert!(command.get_args().any(|arg| arg == "-readonly"));
+        assert!(command.get_args().any(|arg| arg == "-batch"));
+        assert_eq!(
+            String::from_utf8(input).unwrap(),
+            format!(
+                "PRAGMA key = \"x'{key}'\";\nPRAGMA cipher_compatibility = 4;\nPRAGMA query_only = ON;\n"
+            )
+        );
+        for name in [DEFAULT_PASSWORD_ENV, request.password_env.as_str()] {
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(key, value)| key == name && value.is_none())
+            );
+        }
     }
 
     #[cfg(not(bitgarth_db_unit_only))]

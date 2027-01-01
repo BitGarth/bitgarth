@@ -191,6 +191,10 @@ const _: () = {
     let _ = std::mem::size_of::<HoldingsReportWalletData>();
 };
 
+#[cfg(all(test, not(bitgarth_db_unit_only)))]
+pub(crate) use account_transactions::StatementEntry;
+#[cfg(all(test, feature = "db-tests"))]
+pub(crate) use account_transactions::seed_btc_partial_backfill_fixture_with_balance;
 pub(crate) use account_transactions::{
     AccountTransactionFlowRow, AccountTransactionLedgerPage, BitcoinAccountCompletionPublication,
     BitcoinAddressProofPublication, BitcoinBalanceObservation, BitcoinHdDiscoveryPublication,
@@ -199,6 +203,10 @@ pub(crate) use account_transactions::{
     load_holdings_report_range_plan, load_wallet_report, load_wallet_report_range_plan,
     publish_bitcoin_account_completion, rebuild_account_transaction_ledger,
     rebuild_account_transaction_ledger_with_unknown_bitcoin_basis,
+};
+#[cfg(any(test, not(feature = "desktop")))]
+pub(crate) use account_transactions::{
+    StatementLoadError, StatementSnapshot, load_statement_snapshot,
 };
 pub(crate) use exports::{
     ExportAccountBoundaryMode, ExportAccountRow, ExportManualAssetBalanceAssertionRow,

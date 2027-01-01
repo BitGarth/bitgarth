@@ -16,6 +16,13 @@ use std::fmt;
 use std::str::FromStr;
 use ulid::Ulid;
 
+#[cfg(feature = "server")]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum PriceSource {
+    User,
+    CoinGeckoDaily,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub(crate) struct TrackedAddress(String);
